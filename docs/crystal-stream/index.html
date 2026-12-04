@@ -1,0 +1,1363 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#e2e7e8">
+<title>Crystal Stream</title>
+<style>
+html,body{width:100%;height:100%;margin:0;overflow:hidden;background:#e2e7e8;overscroll-behavior:none}
+canvas{display:block;width:100%;height:100%;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+canvas[data-status="ready"]{cursor:none}
+</style>
+</head>
+<body>
+<canvas aria-label="Crystal growth. Hold still to grow a large crystal, then flick to fracture it. Drag with the right mouse button or a second finger to orbit."></canvas>
+<script>
+const CRYSTAL_SHADERS = {"crystalVertex": "#version 300 es\nprecision highp float;\nlayout(location=0) in vec3 aLocal;\nlayout(location=1) in vec3 aNormal;\nlayout(location=2) in vec3 aBary;\nlayout(location=3) in vec4 iAnchorBorn;\nlayout(location=4) in vec4 iDirectionLength;\nlayout(location=5) in vec4 iShape;\nlayout(location=6) in vec4 iFall;\nlayout(location=7) in vec4 iMotion;\nuniform vec3 uEye;\nuniform mat3 uCamera;\nuniform vec2 uProjection;\nuniform float uTime;\nout vec3 vPosition;\nout vec3 vLocal;\nout vec3 vBary;\nflat out vec3 vNormal;\nflat out mat3 vBasis;\nflat out vec4 vMaterial;\n\nvoid main() {\n    float age = max(0., uTime-iAnchorBorn.w);\n    bool flying = iMotion.w != 0.;\n    float growth = flying ? 1. : clamp(age/max(.05,iShape.w), 0., 1.);\n    float axial = growth*(2.-growth);\n    float radial = smoothstep(0., .75, growth);\n    float vanish = flying ? 1.-smoothstep(.69,1.07,age) : 1.;\n    float radius = iShape.x * mix(.04, 1., radial) * vanish;\n    float height = iDirectionLength.w * mix(.027, 1., axial) * vanish;\n\n    vec3 axis = iDirectionLength.xyz;\n    if (flying) {\n        vec3 around = normalize(iMotion.xyz);\n        float tilt = age*iMotion.w*.58;\n        axis = axis*cos(tilt) + cross(around,axis)*sin(tilt)\n            + around*dot(around,axis)*(1.-cos(tilt));\n    }\n    vec3 reference = abs(axis.y) > .95 ? vec3(0.,0.,1.) : vec3(0.,1.,0.);\n    vec3 x = normalize(cross(axis,reference));\n    vec3 z = cross(x,axis);\n    float roll = iShape.y + age*iMotion.w;\n    float c = cos(roll), s = sin(roll);\n    vBasis = mat3(c*x+s*z, axis, -s*x+c*z);\n\n    float fallAge = max(0., age-iFall.y);\n    float fall = fallAge * (iFall.x + .5 * iFall.w * fallAge);\n    float sway = (sin(iShape.z*29. + fallAge*.74)-sin(iShape.z*29.))*.065;\n    vec3 anchor = iAnchorBorn.xyz + vec3(sway, -fall, sway*.47) + iMotion.xyz*age;\n\n    // Shear the growth axis to expose irregular terminations and keep planar faces.\n    float taper = (iShape.z-.5)*.21;\n    vec3 quartz = vec3(aLocal.x + taper*aLocal.y, aLocal.y, aLocal.z);\n    vPosition = anchor + vBasis*(quartz * vec3(radius,height,radius));\n    vec3 n = vec3(aNormal.x, aNormal.y-taper*aNormal.x, aNormal.z);\n    vNormal = normalize(vBasis*(n / max(vec3(.00004),vec3(radius,height,radius))));\n    vLocal = aLocal;\n    vBary = aBary;\n    vMaterial = vec4(iShape.z, iFall.z, growth, height/max(radius,.0004));\n\n    vec3 eyeSpace = transpose(uCamera)*(vPosition-uEye);\n    float depth = -eyeSpace.z;\n    const float nClip = .15, fClip = 55.;\n    gl_Position = vec4(eyeSpace.xy*uProjection,\n        (fClip+nClip)/(fClip-nClip)*depth - 2.*fClip*nClip/(fClip-nClip), depth);\n}\n", "crystalFragment": "#version 300 es\nprecision highp float;\nin vec3 vPosition;\nin vec3 vLocal;\nin vec3 vBary;\nflat in vec3 vNormal;\nflat in mat3 vBasis;\nflat in vec4 vMaterial;\nuniform vec3 uEye;\nout vec4 outColor;\n\n// Softboxes and dark reflectors for pale short-depth macro photography.\nvec3 backplate(vec2 uv) {\n    vec2 p = uv - vec2(.25,.60);\n    float vignette = smoothstep(.10,1.05,length(p*vec2(.69,1.)));\n    float lowerRight = smoothstep(.11,1.12,.62*uv.x + .54*(1.-uv.y));\n    return mix(vec3(.948,.959,.961),vec3(.707,.741,.741),.56*vignette+.38*lowerRight);\n}\nvec3 studio(vec3 ray) {\n    float key = smoothstep(.38,.95,dot(ray,normalize(vec3(-.59,.72,.41))));\n    float softbox = smoothstep(.66,.73,dot(ray,normalize(vec3(-.49,.80,.49))));\n    float stripe = 1.-smoothstep(.044,.19,abs(ray.x+.37*ray.y+.05));\n    stripe *= smoothstep(-.08,.52,ray.z+.33*ray.y);\n    float edgeBox = smoothstep(.59,.91,dot(ray,normalize(vec3(.72,.55,-.45))));\n    float flag = smoothstep(.22,.89,dot(ray,normalize(vec3(.41,-.64,.65))));\n    float floorBounce = smoothstep(-.34,.80,-ray.y)*.13;\n    vec3 light = vec3(.38,.40,.42) + key*vec3(.31,.32,.34) + softbox*vec3(.42)\n         + stripe*vec3(.24,.23,.21) + edgeBox*vec3(.50,.56,.62) + floorBounce;\n    return light - flag*vec3(.24,.25,.23);\n}\n\n\n// The cavern material's smoky transmission, internal lamellae and bright faces\n// are evaluated here on the mesh instead of tracing the entire cavern.\nfloat hash(vec3 p) {\n    p = fract(p*.1031);\n    p += dot(p,p.yzx+33.33);\n    return fract((p.x+p.y)*p.z);\n}\nfloat noise(vec3 p) {\n    vec3 i=floor(p), f=fract(p);\n    f=f*f*(3.-2.*f);\n    return mix(mix(mix(hash(i),hash(i+vec3(1,0,0)),f.x),\n                   mix(hash(i+vec3(0,1,0)),hash(i+vec3(1,1,0)),f.x),f.y),\n               mix(mix(hash(i+vec3(0,0,1)),hash(i+vec3(1,0,1)),f.x),\n                   mix(hash(i+vec3(0,1,1)),hash(i+vec3(1,1,1)),f.x),f.y),f.z);\n}\nconst vec3 planes[6] = vec3[6](\n    vec3(1.,0.,0.), vec3(.5,0.,.866025), vec3(-.5,0.,.866025),\n    vec3(-1.,0.,0.), vec3(-.5,0.,-.866025), vec3(.5,0.,-.866025)\n);\nvec4 throughQuartz(vec3 direction, vec3 p, float aspect) {\n    vec3 d = transpose(vBasis)*direction;\n    vec3 delta = vec3(d.x, d.y/aspect, d.z);\n    float best = 3.4;\n    vec3 exitNormal = normalize(vec3(d.x,.12*d.y,d.z)+vec3(.00001));\n    // The mean opposite wall gives a useful optical chord even on bevels.\n    for(int i=0;i<6;i++) {\n        vec3 plane = planes[i];\n        float den = dot(plane,delta);\n        float t = (max(.899,dot(plane,p))+.018-dot(plane,p))/max(den,.0001);\n        if(den>.0001 && t < best) { best=t; exitNormal=plane; }\n    }\n    if(abs(delta.y) > .0001) {\n        float end = delta.y >= 0. ? 1.011 : -.02;\n        float t = (end-p.y)/delta.y;\n        if(t>0. && t<best) {\n            best=t;\n            exitNormal=normalize(vec3(.3*p.x,sign(delta.y),.3*p.z));\n        }\n    }\n    return vec4(normalize(vBasis*exitNormal), best);\n}\nvoid main() {\n    vec3 ray = normalize(vPosition-uEye);\n    vec3 n = normalize(vNormal);\n    float v = clamp(-dot(ray,n),0.,1.);\n    float r0 = .0464;\n    float f = r0 + (1.-r0)*pow(1.-v,5.);\n    vec3 refl = reflect(ray,n);\n    vec3 inside = refract(ray,n,1./1.545);\n    vec4 trace = throughQuartz(inside,vLocal,max(.35,vMaterial.w));\n    vec3 across = refract(inside,-trace.xyz,1.545);\n    float tir = float(dot(across,across) < .01);\n    vec3 outRay = mix(across,reflect(inside,trace.xyz),tir);\n\n    float seed = vMaterial.x;\n    float smoke = vMaterial.y;\n    vec3 l = vLocal;\n    vec3 pattern = l*vec3(2.7,8.,2.7) + seed*42.;\n    float knots = noise(pattern);\n    float spalls = noise(pattern*2.36+knots*1.8);\n    float inclusions = noise(pattern*6.1+vec3(.3,1.7,7.8));\n\n    float root = 1.-smoothstep(-.08,.69,l.y);\n    float crown = smoothstep(.68,.98,l.y);\n    float density = (.071 + .30*smoke + .14*root + .15*knots) * trace.w;\n    vec3 transmission = exp(-density*vec3(1.02,1.095,1.19));\n    vec3 transmitted = studio(outRay)*.615\n        + vec3(.60,.602,.59)*(.82-.17*smoke);\n    transmitted *= transmission;\n    float sheet = abs(fract(l.y*(9.+seed*14.)+.55*l.x+.24*l.z+knots*.47+seed)-.5);\n    float laminate = (1.-smoothstep(.017,.065,sheet))*smoothstep(.43,.83,spalls);\n    float nick = smoothstep(.69,.86,inclusions)*smoothstep(.38,.73,knots);\n    float lowerCrack = 1.-smoothstep(.018,.06,abs(knots-.49));\n    float fractures = laminate*.67 + nick*.64 + lowerCrack*.36;\n    transmitted += vec3(.18,.185,.18)*fractures;\n    transmitted -= vec3(.13,.125,.109)*smoothstep(.52,.76,spalls)*(.45+.55*root);\n\n    vec3 reflection = studio(refl);\n    float face = max(0.,dot(n,normalize(vec3(-.53,.77,.37))));\n    float sideLight = max(0.,dot(n,normalize(vec3(.71,.24,.63))));\n    vec3 neutralBody = vec3(.423,.425,.42)+face*vec3(.37,.395,.416)+sideLight*.096;\n    float opal = (.14 + .29*crown + .20*root)*( .56+.64*knots);\n    vec3 color = mix(transmitted,neutralBody,clamp(opal,0.,.66));\n    color = mix(color,reflection,clamp(f+tir*.19+.10*face,0.,.87));\n    color *= mix(.77,1.10,smoothstep(.11,.84,1.-smoke));\n    color *= mix(.61,1.,smoothstep(-.13,.29,l.y + .12*knots));\n    float frost = smoothstep(.19,.82, crown + .32*spalls) *\n        (.30+.70*face) * (1.-.64*smoke);\n    color = mix(color,vec3(.87,.902,.93),frost*.64);\n\n    // Uneven etched flecks and glints concentrated on real exposed facet edges.\n    float glint = pow(max(0.,dot(refl,normalize(vec3(-.50,.79,.35)))),22.);\n    float secondary = pow(max(0.,dot(refl,normalize(vec3(.62,.56,.55)))),46.);\n    vec3 baryWidth = fwidth(vBary);\n    vec3 edgeAA = smoothstep(vec3(0.),max(baryWidth*1.2,vec3(.00001)),vBary);\n    float edge = 1.-min(edgeAA.x,min(edgeAA.y,edgeAA.z));\n    float metalScratch = smoothstep(.73,.91,inclusions)*smoothstep(.50,.75,spalls);\n    color += vec3(.63,.66,.67)*(glint*.7+secondary*.49)\n        *(.55+.48*knots);\n    color += vec3(.43,.46,.49)*(edge*.24+metalScratch*.29)*(face*.65+crown*.32+.24);\n    color += vec3(.02,.034,.047)*crown*(.7+.3*knots);\n    color += (hash(vec3(gl_FragCoord.xy,13.))-.5)*.013;\n    outColor = vec4(clamp(color,0.,1.),1.);\n}\n", "screenVertex": "#version 300 es\nout vec2 vUV;\nvoid main() {\n    vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);\n    vUV = p;\n    gl_Position = vec4(p*2.-1.,0.,1.);\n}\n", "backgroundFragment": "#version 300 es\nprecision highp float;\nin vec2 vUV;\nout vec4 outColor;\n\n// Softboxes and dark reflectors for pale short-depth macro photography.\nvec3 backplate(vec2 uv) {\n    vec2 p = uv - vec2(.25,.60);\n    float vignette = smoothstep(.10,1.05,length(p*vec2(.69,1.)));\n    float lowerRight = smoothstep(.11,1.12,.62*uv.x + .54*(1.-uv.y));\n    return mix(vec3(.948,.959,.961),vec3(.707,.741,.741),.56*vignette+.38*lowerRight);\n}\nvec3 studio(vec3 ray) {\n    float key = smoothstep(.38,.95,dot(ray,normalize(vec3(-.59,.72,.41))));\n    float softbox = smoothstep(.66,.73,dot(ray,normalize(vec3(-.49,.80,.49))));\n    float stripe = 1.-smoothstep(.044,.19,abs(ray.x+.37*ray.y+.05));\n    stripe *= smoothstep(-.08,.52,ray.z+.33*ray.y);\n    float edgeBox = smoothstep(.59,.91,dot(ray,normalize(vec3(.72,.55,-.45))));\n    float flag = smoothstep(.22,.89,dot(ray,normalize(vec3(.41,-.64,.65))));\n    float floorBounce = smoothstep(-.34,.80,-ray.y)*.13;\n    vec3 light = vec3(.38,.40,.42) + key*vec3(.31,.32,.34) + softbox*vec3(.42)\n         + stripe*vec3(.24,.23,.21) + edgeBox*vec3(.50,.56,.62) + floorBounce;\n    return light - flag*vec3(.24,.25,.23);\n}\n\n\nvoid main() {\n    outColor = vec4(backplate(vUV),1.);\n}\n", "lensFragment": "#version 300 es\nprecision highp float;\nin vec2 vUV;\nout vec4 outColor;\nuniform sampler2D uColor;\nuniform sampler2D uDepth;\nuniform vec2 uResolution;\nuniform vec2 uCursor;\nuniform float uDot;\nuniform float uFocus;\nuniform float uBlur;\n// Same signed circle-of-confusion approach as the cavern macro export.\nfloat axialDepth(vec2 uv) {\n    float z = texture(uDepth,uv).r;\n    return .15 * 55. / (55. - z*(55.-.15));\n}\nfloat iris(float depth) {\n    return clamp((depth-uFocus)/max(1.4,depth)*uBlur, -18., 12.);\n}\nvoid main() {\n    vec3 color = texture(uColor,vUV).rgb;\n    float depth = axialDepth(vUV);\n    float coc = iris(depth);\n    // Coarse samples only where a surface can overlap the lens footprint.\n    // The backplate is smooth enough that out-of-screen taps are harmless.\n    vec3 total = color;\n    float weight = 1.;\n    for(int i=0;i<16;i++) {\n        float index = float(i)+.5;\n        float angle = index*2.39996323;\n        // The outer taps admit near-lens shards without increasing pass cost.\n        float radius = i < 12 ? sqrt(index/12.)*11.5 : 12. + (index-12.)*1.6;\n        vec2 offset = vec2(cos(angle),sin(angle))*radius;\n        vec2 at = vUV + offset/uResolution;\n        float sampleDepth = axialDepth(at);\n        float sampleCoC = iris(sampleDepth);\n        float circle = max(abs(coc),abs(sampleCoC));\n        float belongs = smoothstep(radius-.8,radius+1.65,circle);\n        // Preserve sharp crystal edges, but let defocused foreground spread.\n        if(sampleDepth>depth+.075) {\n            belongs *= smoothstep(radius-.8,radius+1.2,abs(coc));\n        } else if(coc>1. && abs(sampleCoC)<.6) {\n            belongs *= .027;\n        }\n        total += texture(uColor,at).rgb*belongs;\n        weight += belongs;\n    }\n    color = total/weight;\n    vec2 dotOffset = (vUV-uCursor)*uResolution;\n    float d = length(dotOffset);\n    float ring = 1.-smoothstep(.6,1.6,abs(d-3.1));\n    float center = 1.-smoothstep(.85,1.95,d);\n    color = mix(color,vec3(.24,.28,.29),ring*uDot*.44);\n    color = mix(color,vec3(1.),center*uDot*.80);\n    outColor = vec4(color,1.);\n}\n"};
+
+(function (root) {
+  'use strict';
+
+  const STRIDE = 20;
+  const SHARD_LIFE = 1.08;
+  const TAU = 2 * Math.PI;
+
+  function createGrowth({ capacity = 6000, seed = 0x53ef2619, floor = -5.8 } = {}) {
+    const data = new Float32Array(capacity * STRIDE);
+    let randomState = (seed >>> 0) || 1;
+    let count = 0;
+    let held = -1;
+    let time = 0;
+    let serial = 0;
+    let branchAt = 5;
+    let previousX = 0;
+    let previousY = 0;
+    let previousZ = 0;
+
+    function random() {
+      randomState ^= randomState << 13;
+      randomState ^= randomState >>> 17;
+      randomState ^= randomState << 5;
+      return (randomState >>> 0) / 4294967296;
+    }
+
+    function reserve(amount) {
+      if (count + amount <= capacity) return;
+      const discard = Math.min(count - Number(held >= 0),
+        Math.max(count + amount - capacity, capacity >> 4));
+      if (held >= 0 && held < discard) {
+        // Keep the planted prism even if a burst fills the rest of the pool.
+        data.copyWithin(discard * STRIDE, held * STRIDE, (held + 1) * STRIDE);
+        held = discard;
+      }
+      data.copyWithin(0, discard * STRIDE, count * STRIDE);
+      count -= discard;
+      if (held >= 0) held -= discard;
+    }
+
+    function add(x, y, z, vx, vy, vz, length, radius, grow, tint, speed, delay, gravity,
+      flightX = 0, flightY = 0, flightZ = 0, spin = 0) {
+      const scale = 1 / Math.hypot(vx, vy, vz);
+      const i = count++ * STRIDE;
+      data[i] = x;
+      data[i + 1] = y;
+      data[i + 2] = z;
+      data[i + 3] = time;
+      data[i + 4] = vx * scale;
+      data[i + 5] = vy * scale;
+      data[i + 6] = vz * scale;
+      data[i + 7] = length;
+      data[i + 8] = radius;
+      data[i + 9] = random() * TAU;
+      data[i + 10] = random();
+      data[i + 11] = grow;
+      data[i + 12] = speed;
+      data[i + 13] = delay;
+      data[i + 14] = tint;
+      data[i + 15] = gravity;
+      data[i + 16] = flightX;
+      data[i + 17] = flightY;
+      data[i + 18] = flightZ;
+      data[i + 19] = spin;
+      return i;
+    }
+
+    function emit(x, y, z, strength = 1, dx = 0, dy = 0, dz = 0) {
+      if (!Number.isFinite(x + y + z)) return;
+      strength = Math.max(0.35, Math.min(1.3, Number.isFinite(strength) ? strength : 1));
+      let distance = Math.hypot(dx, dy, dz);
+      if (distance < 0.0001 && serial) {
+        dx = x - previousX;
+        dy = y - previousY;
+        dz = z - previousZ;
+        distance = Math.hypot(dx, dy, dz);
+      }
+      previousX = x;
+      previousY = y;
+      previousZ = z;
+      if (distance < 0.0001 || !Number.isFinite(distance)) {
+        dx = 0.45;
+        dy = 0.84;
+        dz = 0.3;
+        distance = Math.hypot(dx, dy, dz);
+      }
+      const tx = dx / distance;
+      const ty = dy / distance;
+      const tz = dz / distance;
+
+      // Stable local cross-section perpendicular to the path.
+      const basisScale = 1 / Math.hypot(tx, Math.abs(ty) < 0.9 ? tz : ty);
+      const ux = Math.abs(ty) < 0.9 ? -tz * basisScale : ty * basisScale;
+      const uy = Math.abs(ty) < 0.9 ? 0 : -tx * basisScale;
+      const uz = Math.abs(ty) < 0.9 ? tx * basisScale : 0;
+      const vx = ty * uz - tz * uy;
+      const vy = tz * ux - tx * uz;
+      const vz = tx * uy - ty * ux;
+
+      const phase = serial * 0.37 + time * 0.53;
+      const width = 0.94 + 0.18 * Math.sin(phase) + 0.11 * Math.sin(phase * 2.27);
+      const core = 3;
+      const medium = Math.round(6 + 2 * strength);
+      const fine = Math.round(4 + 3 * strength);
+      const isBranch = ++serial >= branchAt;
+      if (isBranch) branchAt = serial + 5 + Math.floor(random() * 5);
+      const mainCount = core + medium + fine + (isBranch ? 6 : 1);
+      const hasFlake = serial % 6 === 3;
+      const total = mainCount + Number(hasFlake);
+      const emitted = Math.min(capacity - Number(held >= 0), total);
+      reserve(emitted);
+
+      const angleOffset = random() * TAU;
+      const speed = 0.59 + 0.052 * Math.sin(phase * 0.61);
+      const delay = 0.25 + 0.026 * Math.cos(phase * 0.35);
+      const gravity = 0.51 + 0.035 * Math.sin(phase * 0.48);
+      const branchAngle = angleOffset + 2.39996323;
+      const bx = ux * Math.cos(branchAngle) + vx * Math.sin(branchAngle);
+      const by = uy * Math.cos(branchAngle) + vy * Math.sin(branchAngle);
+      const bz = uz * Math.cos(branchAngle) + vz * Math.sin(branchAngle);
+      for (let i = 0; i < emitted; i++) {
+        const angle = angleOffset + i * 2.39996323 + (random() - 0.5) * 0.82;
+        const c = Math.cos(angle);
+        const s = Math.sin(angle);
+        const rx = c * ux + s * vx;
+        const ry = c * uy + s * vy;
+        const rz = c * uz + s * vz;
+        const depth = random() - 0.5;
+        const slenderness = random();
+        let spoke = (0.04 + 0.09 * random()) * width;
+        let along = (random() - 0.5) * 0.19;
+        let lean = (random() - 0.47) * 1.52;
+        let length;
+        let radius;
+        let tint;
+        let qx = rx;
+        let qy = ry;
+        let qz = rz;
+        let branchOffset = 0;
+        let localSpeed = speed;
+        let localGravity = gravity;
+        let localDelay = delay;
+
+        if (i < core) {
+          // Short stout roots give the strand a dense intergrown spine.
+          spoke *= 0.43;
+          length = 0.14 + 0.18 * depth + 0.085 * slenderness;
+          radius = 0.067 + 0.036 * slenderness;
+          tint = 0.65 + 0.27 * random();
+          lean *= 1.6;
+        } else if (i < core + medium) {
+          const blocky = i % 4 === 0;
+          length = 0.15 + 0.33 * Math.pow(random(), 1.42);
+          radius = length * ((blocky ? 0.23 : 0.127) + 0.112 * slenderness);
+          tint = 0.23 + 0.48 * random();
+        } else if (i < core + medium + fine) {
+          length = 0.032 + 0.108 * random();
+          radius = length * (0.21 + 0.16 * slenderness);
+          spoke *= 0.85 + 0.95 * random();
+          tint = 0.15 + 0.54 * random();
+          if (i % 7 === 0) {
+            // A few peripheral chips sink faster after the surrounding druse forms.
+            spoke *= 1.63;
+            localSpeed += 0.05 + 0.14 * random();
+            localGravity += 0.21;
+            localDelay += 0.25;
+          }
+        } else if (i === mainCount) {
+          // A detached bright flake in front of or behind the focal plane.
+          spoke += 0.38 + random() * 0.31;
+          length = 0.034 + 0.062 * random();
+          radius = length * 0.42;
+          tint = 0.14 + 0.18 * random();
+          localSpeed *= 0.50 + 0.61 * random();
+          localGravity *= 0.73;
+        } else if (!isBranch) {
+          spoke *= 0.57;
+          length = 0.405 + 0.185 * random();
+          radius = length * (0.091 + 0.045 * slenderness);
+          tint = 0.10 + 0.32 * random();
+        } else {
+          // Join a short side branch through the spine and cluster its tips
+          // around one direction instead of repeating a uniform radial fan.
+          const k = i - core - medium - fine;
+          branchOffset = Math.floor(k / 2) * 0.122;
+          along += branchOffset * 0.72;
+          qx = 0.66 * bx + 0.42 * rx;
+          qy = 0.66 * by + 0.42 * ry;
+          qz = 0.66 * bz + 0.42 * rz;
+          length = k === 0 ? 0.60 + 0.19 * random() : 0.16 + 0.24 * random();
+          radius = length * (0.102 + 0.091 * slenderness);
+          tint = 0.12 + 0.49 * random();
+          lean = 0.27 + 0.63 * random();
+          spoke *= 0.63;
+        }
+        const size = width * (0.84 + 0.16 * strength);
+        add(
+          x + rx * spoke + tx * along + bx * branchOffset,
+          y + ry * spoke + ty * along + by * branchOffset,
+          z + rz * spoke + tz * along + bz * branchOffset + (i === mainCount ? 1.15 * Math.sign(depth) : 0),
+          qx + tx * lean, qy + ty * lean, qz + tz * lean,
+          length * size, radius * size, 0.17 + length * 0.38 + random() * 0.09,
+          tint, localSpeed, localDelay, localGravity
+        );
+      }
+    }
+
+    function hold(x, y, z, axis) {
+      release();
+      reserve(1);
+      const i = add(x, y, z, axis[0], axis[1], axis[2],
+        1.21, .223, .57, .26, .29, 1e8, .62);
+      data[i + 3] -= .055;
+      held = i / STRIDE;
+    }
+
+    function release() {
+      if (held < 0) return;
+      const i = held * STRIDE;
+      data[i + 13] = time - data[i + 3];
+      held = -1;
+    }
+
+    function fracture(basis, dx, dy, force) {
+      if (held < 0) return 0;
+      const i = held * STRIDE;
+      const x = data[i], y = data[i + 1], z = data[i + 2];
+      const ax = data[i + 4], ay = data[i + 5], az = data[i + 6];
+      const roll = data[i + 9];
+      const progress = Math.min(1, (time - data[i + 3]) / data[i + 11]);
+      const length = data[i + 7] * Math.max(.3, progress * (2 - progress));
+      const radius = data[i + 8] * Math.max(.40, Math.min(1, progress / .72));
+      data[i + 7] = length * .30;
+      data[i + 8] = radius * .88;
+      data[i + 3] = time - .1;
+      data[i + 11] = .05;
+      data[i + 13] = .10;
+      const amount = Math.min(capacity - 1, 12);
+      reserve(amount);
+      held = -1;
+      const direction = Math.max(.001, Math.hypot(dx, dy));
+      const pushX = dx / direction * (.20 + .45 * force);
+      const pushY = -dy / direction * (.20 + .45 * force);
+      for (let k = 0; k < amount; k++) {
+        const angle = k * 2.3999632297 + .6 * random();
+        const spread = k === 0 ? .15 : .42 + random() * 1.47;
+        const tx = Math.cos(angle) * spread + pushX;
+        const ty = Math.sin(angle) * spread + pushY;
+        const speed = 3.35 + random() * 2.02 + force * .65;
+        const vx = basis[0] * tx + basis[3] * ty + basis[6] * speed;
+        const vy = basis[1] * tx + basis[4] * ty + basis[7] * speed;
+        const vz = basis[2] * tx + basis[5] * ty + basis[8] * speed;
+        const along = length * (k === 0 ? .29 : .40 + random() * .56);
+        const side = k === 0 ? 0 : (random() - .5) * radius * 1.5;
+        const size = Math.min(1, length) * (k === 0 ? .62 : .06 + .22 * Math.pow(random(), 1.6));
+        const chip = add(x + ax * along + basis[0] * side,
+          y + ay * along + basis[1] * side, z + az * along + basis[2] * side,
+          ax + tx * .29, ay + ty * .28, az + (random() - .5) * .7,
+          size, k === 0 ? radius * .85 : size * (.18 + random() * .25), .05,
+          .12 + .27 * random(), .08, 0, 1.55, vx, vy, vz,
+          (k % 2 ? 1 : -1) * (1.6 + random() * 4.3));
+        data[chip + 9] = roll + angle * .08;
+      }
+      return amount;
+    }
+
+    function update(dt) {
+      if (!(dt > 0) || !Number.isFinite(dt)) return;
+      time += dt;
+      let next = 0;
+      for (let index = 0; index < count; index++) {
+        const i = index * STRIDE;
+        const age = time - data[i + 3];
+        const fallAge = Math.max(0, age - data[i + 13]);
+        const fallen = (data[i + 12] + 0.5 * data[i + 15] * fallAge) * fallAge;
+        const inFlight = data[i + 19] !== 0;
+        const highest = data[i + 1] + data[i + 17] * age +
+          Math.max(0, data[i + 5]) * data[i + 7] + data[i + 8];
+        if (highest - fallen < floor || fallAge > 14 || (inFlight && age >= SHARD_LIFE)) continue;
+        if (next !== index) data.copyWithin(next * STRIDE, i, i + STRIDE);
+        if (held === index) held = next;
+        next++;
+      }
+      count = next;
+    }
+
+    return {
+      data,
+      get count() { return count; },
+      get time() { return time; },
+      get hasHeld() { return held >= 0; },
+      emit,
+      hold,
+      release,
+      fracture,
+      update,
+      clear() {
+        count = 0;
+        held = -1;
+        serial = 0;
+        branchAt = 5;
+        randomState = (seed >>> 0) || 1;
+      },
+    };
+  }
+
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const cross = (a, b) => [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+  const subtract = (a, b) => a.map((x, i) => x - b[i]);
+  const unit = a => {
+    const inv = 1 / Math.hypot(...a);
+    return a.map(x => x * inv);
+  };
+
+  function createMesh() {
+    // Convert the cavern's intersecting growth planes to a reusable polygonal
+    // mesh. Alternating crown planes and a clipped edge keep an irregular
+    // quartz termination, while the six long prism faces stay flat.
+    const rimSupports = [0.83, 0.88, 0.79, 0.85, 0.89, 0.82];
+    const crownSlope = [0.27, 0.17, 0.33, 0.20, 0.30, 0.23];
+    const crownSupports = [1.02, 0.95, 1.06, 0.98, 1.01, 0.96];
+    const planes = [[0, -1, 0, 0]];
+    for (let i = 0; i < 6; i++) {
+      const a = i * TAU / 6;
+      const x = Math.cos(a);
+      const z = Math.sin(a);
+      planes.push([x, 0.034 + 0.017 * Math.sin(i * 1.6), z, rimSupports[i]]);
+      planes.push([x * crownSlope[i], 1, z * crownSlope[i], crownSupports[i]]);
+    }
+    planes.push([Math.cos(TAU / 12), 0.022, Math.sin(TAU / 12), 0.925]);
+    planes.push([-0.93, 0.82, -0.44, 1.45]);
+
+    // All convex polyhedron vertices lie at a three-plane intersection.
+    // Enforcing every half-space removes candidates outside the specimen.
+    const faces = planes.map(() => []);
+    for (let i = 0; i < planes.length - 2; i++) {
+      const a = planes[i];
+      for (let j = i + 1; j < planes.length - 1; j++) {
+        const b = planes[j];
+        for (let k = j + 1; k < planes.length; k++) {
+          const c = planes[k];
+          const bxc = cross(b, c);
+          const volume = dot(a, bxc);
+          if (Math.abs(volume) < 1e-8) continue;
+          const cxa = cross(c, a);
+          const axb = cross(a, b);
+          const p = bxc.map((x, t) => (x * a[3] + cxa[t] * b[3] + axb[t] * c[3]) / volume);
+          if (planes.some(plane => dot(plane, p) > plane[3] + 1e-7)) continue;
+          for (const face of [faces[i], faces[j], faces[k]]) {
+            if (!face.some(q => Math.hypot(...subtract(p, q)) < 1e-7)) face.push(p);
+          }
+        }
+      }
+    }
+    const vertices = faces.flat();
+    const height = Math.max(...vertices.map(p => p[1]));
+    const radius = Math.max(...vertices.map(p => Math.hypot(p[0], p[2])));
+    const triangles = [];
+    faces.forEach((face, i) => {
+      if (face.length < 3) return;
+      const center = [0, 1, 2].map(axis => face.reduce((sum, point) => sum + point[axis], 0) / face.length);
+      const n = planes[i].slice(0, 3);
+      const u = unit(subtract(face[0], center));
+      const v = cross(unit(n), u);
+      const angleOf = p => Math.atan2(dot(subtract(p, center), v), dot(subtract(p, center), u));
+      face.sort((a, b) => angleOf(a) - angleOf(b));
+      const normal = unit([n[0] * radius, n[1] * height, n[2] * radius]);
+      for (let j = 1; j < face.length - 1; j++) {
+        const triangle = [face[0], face[j], face[j + 1]];
+        if (Math.hypot(...cross(subtract(triangle[1], triangle[0]), subtract(triangle[2], triangle[0]))) < 1e-8) continue;
+        triangle.forEach((p, corner) => {
+          // Disable the fan's internal edges in the facet glint mask.
+          triangles.push(p[0] / radius, p[1] / height, p[2] / radius, ...normal,
+            Number(corner === 0), Number(corner === 1 || j + 1 < face.length - 1),
+            Number(corner === 2 || j > 1));
+        });
+      }
+    });
+    return new Float32Array(triangles);
+  }
+
+  const CrystalGrowth = { createGrowth, createMesh, STRIDE };
+  if (typeof module !== 'undefined' && module.exports) module.exports = { CrystalGrowth };
+  else root.CrystalGrowth = CrystalGrowth;
+})(globalThis);
+
+
+(function (root) {
+  'use strict';
+
+  const frameLimit = 16;
+  const maxBuffered = 48;
+  const holdSeconds = 0.5;
+  const crownSettleSeconds = 0.11;
+  const holdSlop = 8;
+  const swipeWindow = 90;
+  const minSwipeSpeed = 0.56;
+  const clamp = (value, lo, hi) => Math.max(lo, Math.min(hi, value));
+
+  function createInput(canvas, camera, onSample, { onGrow, onBreak, onRelease } = {}) {
+    const point = { x: 0.5, y: 0.5, visible: false };
+    const samples = new Float64Array(maxBuffered * 3);
+    const touches = new Map();
+    let primary = null;
+    let second = null;
+    let heldMouse = null;
+    let mouseOrbit = null;
+    let first = 0;
+    let count = 0;
+    let hasAnchor = false;
+    let remainder = 0;
+    let lastX = 0;
+    let lastY = 0;
+    let lastTime = -Infinity;
+    let width = 1;
+    let height = 1;
+    let hold = null;
+    let clock = 0;
+
+    const engaged = () => primary !== null || heldMouse !== null;
+
+    function beginHold(stamp) {
+      if (!onGrow || !point.visible) return;
+      hold = {
+        x: point.x, y: point.y, since: null, grownAt: null,
+        lastStamp: stamp, swipeStamp: null, swipeX: point.x, swipeY: point.y,
+      };
+    }
+
+    function settleHold() {
+      const grown = hold !== null && hold.grownAt !== null;
+      hold = null;
+      if (grown) onRelease?.();
+    }
+
+    function followsPointer(x, y, stamp) {
+      if (!hold) return true;
+
+      const dx = x - hold.x;
+      const dy = y - hold.y;
+      const distance = Math.hypot(dx * width, dy * height);
+      if (hold.grownAt === null) {
+        if (distance > holdSlop) {
+          hold.x = x;
+          hold.y = y;
+          hold.since = null;
+        }
+        hold.lastStamp = stamp;
+        return true;
+      }
+
+      // Safari can deliver a single large step, while coalesced events may
+      // divide the same flick into many small steps. Use a short burst, with
+      // an estimated first interval only after a visible pause.
+      const lastX = point.x;
+      const lastY = point.y;
+      if (x === lastX && y === lastY) return false;
+      const gap = stamp - hold.lastStamp;
+      if (hold.swipeStamp === null || gap > swipeWindow || gap < 0 ||
+          stamp - hold.swipeStamp > swipeWindow) {
+        const interval = gap > swipeWindow || gap < 0 ? 26 : clamp(gap, 12, 45);
+        hold.swipeStamp = stamp - interval;
+        hold.swipeX = lastX;
+        hold.swipeY = lastY;
+      }
+      hold.lastStamp = stamp;
+      const sweep = Math.hypot((x - hold.swipeX) * width, (y - hold.swipeY) * height);
+      const speed = sweep / Math.max(14, stamp - hold.swipeStamp);
+      const threshold = clamp(Math.min(width, height) * .044, 15, 25);
+      if (distance >= threshold && sweep >= threshold && speed >= minSwipeSpeed &&
+          clock - hold.grownAt >= crownSettleSeconds && onBreak) {
+        const origin = hold;
+        hold = null;
+        breakPath();
+        onBreak(origin.x, origin.y, dx, dy, clamp((speed - minSwipeSpeed) / 1.5, 0, 1));
+        return true;
+      }
+      if (distance >= Math.max(34, threshold * 1.65)) {
+        settleHold();
+        breakPath();
+        return true;
+      }
+      return false;
+    }
+
+    function push(x, y, strength) {
+      if (count === maxBuffered) {
+        first = (first + 1) % maxBuffered;
+        count--;
+      }
+      const offset = ((first + count++) % maxBuffered) * 3;
+      samples[offset] = x;
+      samples[offset + 1] = y;
+      samples[offset + 2] = strength;
+      lastX = x;
+      lastY = y;
+    }
+
+    function breakPath() {
+      hasAnchor = false;
+      remainder = 0;
+    }
+
+    function follow(clientX, clientY, rect, stamp) {
+      if (rect.width <= 0 || rect.height <= 0) return;
+      if (rect.width !== width || rect.height !== height) {
+        settleHold();
+        breakPath();
+      }
+      width = rect.width;
+      height = rect.height;
+      const x = clamp((clientX - rect.left) / width, 0, 1);
+      const y = clamp((clientY - rect.top) / height, 0, 1);
+      const follows = followsPointer(x, y, stamp);
+      if (!follows) {
+        point.x = x;
+        point.y = y;
+        return;
+      }
+      if (!hasAnchor) {
+        push(x, y, 1);
+        hasAnchor = true;
+      } else {
+        const dx = x - point.x;
+        const dy = y - point.y;
+        const length = Math.hypot(dx * width, dy * height);
+        const nominalSpacing = Math.max(7, Math.min(width, height) * 0.031);
+        if (length > nominalSpacing * frameLimit) remainder = 0;
+        const spacing = Math.max(nominalSpacing, length / frameLimit);
+        if (length > 0) {
+          for (let at = spacing - remainder; at <= length; at += spacing) {
+            const fraction = at / length;
+            push(point.x + dx * fraction, point.y + dy * fraction, 1);
+          }
+          remainder = (length + remainder) % spacing;
+        }
+      }
+      point.x = x;
+      point.y = y;
+      point.visible = true;
+      if (!hold && engaged()) beginHold(stamp);
+    }
+
+    function rotate(from, x, y) {
+      const rect = canvas.getBoundingClientRect();
+      const radians = 1.65 / Math.max(240, Math.min(rect.width, rect.height));
+      camera.yaw = (camera.yaw || 0) - (x - from.x) * radians;
+      camera.pitch = clamp((camera.pitch || 0) + (y - from.y) * radians, -0.65, 0.65);
+      from.x = x;
+      from.y = y;
+    }
+
+    function capture(id) {
+      // The pointer can have ended before capture if an OS gesture interrupted it.
+      try { canvas.setPointerCapture?.(id); } catch (error) {
+        if (error.name !== 'NotFoundError' && error.name !== 'InvalidStateError') throw error;
+      }
+    }
+
+    function release(id) {
+      if (canvas.hasPointerCapture?.(id)) canvas.releasePointerCapture(id);
+    }
+
+    function down(event) {
+      const { pointerId: id, pointerType, clientX: x, clientY: y } = event;
+      if (pointerType === 'touch') {
+        touches.set(id, { x, y });
+        capture(id);
+        if (primary === null) {
+          primary = id;
+          breakPath();
+          follow(x, y, canvas.getBoundingClientRect(), event.timeStamp);
+        } else if (second === null && id !== primary) {
+          second = id;
+        }
+        return;
+      }
+      if (touches.size !== 0) return;
+      const orbit = event.button === 2 || (event.button === 0 && event.shiftKey);
+      if (orbit) {
+        event.preventDefault();
+        mouseOrbit = { id, x, y };
+        heldMouse = null;
+        settleHold();
+        breakPath();
+        point.visible = false;
+      } else if (event.button === 0) {
+        heldMouse = id;
+        breakPath();
+        follow(x, y, canvas.getBoundingClientRect(), event.timeStamp);
+      } else {
+        return;
+      }
+      capture(id);
+    }
+
+    function move(event) {
+      const { pointerId: id, pointerType, clientX: x, clientY: y } = event;
+      if (pointerType === 'touch') {
+        const touch = touches.get(id);
+        if (!touch) return;
+        if (id === second) {
+          rotate(touch, x, y);
+          return;
+        }
+        touch.x = x;
+        touch.y = y;
+        if (id !== primary) return;
+      } else {
+        if (touches.size !== 0) return;
+        if (mouseOrbit) {
+          if (id === mouseOrbit.id) rotate(mouseOrbit, x, y);
+          return;
+        }
+      }
+      const rect = canvas.getBoundingClientRect();
+      const points = event.getCoalescedEvents?.();
+      if (points) {
+        for (const sample of points) follow(sample.clientX, sample.clientY, rect, sample.timeStamp);
+      }
+      follow(x, y, rect, event.timeStamp);
+    }
+
+    function end(event) {
+      const id = event.pointerId;
+      if (touches.delete(id)) {
+        if (id === primary) {
+          settleHold();
+          primary = second ?? touches.keys().next().value ?? null;
+          second = null;
+          point.visible = false;
+          breakPath();
+          if (primary !== null) {
+            const next = touches.get(primary);
+            follow(next.x, next.y, canvas.getBoundingClientRect(), event.timeStamp);
+          }
+        } else if (id === second) {
+          second = null;
+        }
+        if (second === null) {
+          for (const next of touches.keys()) {
+            if (next !== primary) {
+              second = next;
+              break;
+            }
+          }
+        }
+        release(id);
+        return;
+      }
+      if (id === mouseOrbit?.id) {
+        mouseOrbit = null;
+        release(id);
+      }
+      if (id === heldMouse) {
+        heldMouse = null;
+        settleHold();
+        release(id);
+        if (event.type !== 'pointerup' || event.pointerType === 'pen') {
+          point.visible = false;
+          breakPath();
+        }
+      }
+    }
+
+    function leave(event) {
+      if (event.pointerType === 'touch' || event.pointerId === heldMouse || mouseOrbit) return;
+      point.visible = false;
+      breakPath();
+    }
+
+    function clear() {
+      first = count = 0;
+      const captures = [...touches.keys(), heldMouse, mouseOrbit?.id];
+      touches.clear();
+      primary = second = heldMouse = mouseOrbit = null;
+      settleHold();
+      point.visible = false;
+      breakPath();
+      for (const id of captures) if (id != null) release(id);
+    }
+
+    function update(now) {
+      clock = now;
+      if (hold) {
+        if (hold.since === null) hold.since = now;
+        if (hold.grownAt === null && now - hold.since >= holdSeconds) {
+          hold.grownAt = now;
+          onGrow(hold.x, hold.y);
+        }
+      }
+      const emitCount = Math.min(frameLimit, count);
+      first = (first + count - emitCount) % maxBuffered;
+      count = 0;
+      for (let i = 0; i < emitCount; i++) {
+        const offset = ((first + i) % maxBuffered) * 3;
+        onSample(samples[offset], samples[offset + 1], samples[offset + 2]);
+      }
+      first = 0;
+      if (emitCount > 0) {
+        lastTime = now;
+        return;
+      }
+      if (hold || !point.visible || now - lastTime < 0.11) return;
+      const held = engaged();
+      const moved = Math.hypot((point.x - lastX) * width, (point.y - lastY) * height) > 4;
+      if (!held && !moved) return;
+      onSample(point.x, point.y, moved ? 1 : 0.78);
+      lastX = point.x;
+      lastY = point.y;
+      lastTime = now;
+      remainder = 0;
+    }
+
+    const doc = canvas.ownerDocument;
+    const hide = () => { if (doc.hidden) clear(); };
+    const listeners = {
+      pointerdown: down,
+      pointermove: move,
+      pointerup: end,
+      pointercancel: end,
+      lostpointercapture: end,
+      pointerleave: leave,
+      contextmenu: (event) => event.preventDefault(),
+    };
+    for (const [type, handler] of Object.entries(listeners)) canvas.addEventListener(type, handler);
+    doc?.defaultView?.addEventListener('blur', clear);
+    doc?.addEventListener('visibilitychange', hide);
+
+    function dispose() {
+      for (const [type, handler] of Object.entries(listeners)) canvas.removeEventListener(type, handler);
+      doc?.defaultView?.removeEventListener('blur', clear);
+      doc?.removeEventListener('visibilitychange', hide);
+      clear();
+    }
+
+    return {
+      point, update, dispose,
+      get engaged() { return engaged(); },
+      get gesture() {
+        if (!hold) return 'idle';
+        return hold.grownAt === null ? 'holding' : 'grown';
+      },
+    };
+  }
+
+  const api = { createInput };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.CrystalInput = api;
+})(typeof globalThis === 'object' ? globalThis : this);
+
+
+(function (root) {
+  'use strict';
+
+  const partials = [
+    // Frequency ratio, peak, start offset, attack, and decay in seconds.
+    [1, .113, 0, .012, .74],
+    [1.484, .039, 0, .006, .44],
+    [2.037, .018, .034, .011, .57],
+  ];
+  const quiet = .00008;
+  const freshnessMs = 900;
+  const clamp = (value, fallback) => Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : fallback;
+
+  function createChime(host = root) {
+    const Audio = host.AudioContext || host.webkitAudioContext;
+    const voices = new Set();
+    let context;
+    let gestureEpoch = -1;
+    let epoch = 0;
+    let enabled = false;
+    let cached = false;
+    let pending = null;
+    let suspending = null;
+    let played = 0;
+
+    const inactive = () => cached || !!host.document?.hidden;
+    const ready = () => enabled && !inactive() && context?.state === 'running';
+    const clock = () => host.performance.now();
+
+    function play(force, x) {
+      // Three attacks can overlap before we suppress extra resonances.
+      if (voices.size >= 3) return false;
+      const now = context.currentTime + .006;
+      const frequency = 665 + force * 125 + (1 - x) * 48;
+      const peak = .68 + .32 * force;
+      const outlet = context.createStereoPanner ? context.createStereoPanner() : context.createGain();
+      outlet.pan?.setValueAtTime((x - .5) * .56, now);
+      outlet.connect(context.destination);
+      const voice = { outlet, parts: [] };
+      voices.add(voice);
+      let active = partials.length;
+      for (const [ratio, amplitude, offset, attack, decay] of partials) {
+        const tone = context.createOscillator();
+        const envelope = context.createGain();
+        const start = now + offset;
+        tone.type = 'sine';
+        tone.frequency.setValueAtTime(frequency * ratio, start);
+        envelope.gain.setValueAtTime(0, start);
+        envelope.gain.linearRampToValueAtTime(amplitude * peak, start + attack);
+        envelope.gain.exponentialRampToValueAtTime(quiet, start + decay - .018);
+        envelope.gain.linearRampToValueAtTime(0, start + decay);
+        tone.connect(envelope);
+        envelope.connect(outlet);
+        voice.parts.push({ tone, envelope });
+        tone.onended = () => {
+          tone.disconnect();
+          envelope.disconnect();
+          if (--active === 0) {
+            outlet.disconnect();
+            voices.delete(voice);
+          }
+        };
+        tone.start(start);
+        tone.stop(start + decay);
+      }
+      played++;
+      return true;
+    }
+
+    function suspend() {
+      if (suspending || context?.state !== 'running') return suspending;
+      let operation;
+      try {
+        operation = Promise.resolve(context.suspend()).catch(() => {});
+      } catch (_) {
+        return null;
+      }
+      suspending = operation;
+      operation.then(() => { if (suspending === operation) suspending = null; });
+      return operation;
+    }
+
+    function cancel() {
+      epoch++;
+      pending = null;
+      enabled = false;
+      for (const voice of voices) {
+        voice.outlet.disconnect();
+        for (const { tone, envelope } of voice.parts) {
+          tone.onended = null;
+          try { tone.stop(); } catch (_) { /* A partial may have already ended. */ }
+          tone.disconnect();
+          envelope.disconnect();
+        }
+      }
+      voices.clear();
+      return suspend();
+    }
+
+    function unlock(event) {
+      if (!Audio || !event?.isTrusted || inactive() ||
+          !['pointerdown', 'pointerup', 'touchend'].includes(event.type)) return Promise.resolve(false);
+      const request = epoch;
+      gestureEpoch = request;
+      function valid() {
+        return request === epoch && !inactive();
+      }
+      function finish() {
+        if (!valid()) {
+          if (inactive() || gestureEpoch !== epoch) suspend();
+          return false;
+        }
+        if (context.state !== 'running') return false;
+        enabled = true;
+        const missed = pending;
+        pending = null;
+        if (missed && clock() - missed.at <= freshnessMs) play(missed.force, missed.x);
+        return true;
+      }
+      if (context?.state === 'running' && !suspending) return Promise.resolve(finish());
+
+      let resumed;
+      try {
+        context ??= new Audio({ latencyHint: 'interactive' });
+        // Retry synchronously on the trusted release even if an earlier
+        // pointerdown's resume was queued by a browser's autoplay policy.
+        resumed = context.resume();
+      } catch (_) {
+        return Promise.resolve(false);
+      }
+      return Promise.all([resumed, suspending]).then(async () => {
+        if (valid() && context.state !== 'running') await context.resume();
+        return finish();
+      }).catch(() => false);
+    }
+
+    function ring(force, x) {
+      force = clamp(force, .5);
+      x = clamp(x, .5);
+      if (ready()) {
+        pending = null;
+        return play(force, x);
+      }
+      if (context && !inactive() && gestureEpoch === epoch) pending = { force, x, at: clock() };
+      return false;
+    }
+
+    host.document?.addEventListener('visibilitychange', () => {
+      if (inactive()) cancel();
+    });
+    host.addEventListener?.('pagehide', () => {
+      cached = true;
+      cancel();
+    });
+    host.addEventListener?.('pageshow', () => { cached = false; });
+
+    return { unlock, ring, cancel, get ready() { return ready(); }, get played() { return played; } };
+  }
+
+  if (typeof module !== 'undefined' && module.exports) module.exports = { createChime };
+  else root.CrystalChime = { createChime };
+})(globalThis);
+
+
+(function () {
+  'use strict';
+
+  function createRenderer(gl, mesh, capacity, shaders) {
+    const stride = CrystalGrowth.STRIDE;
+    function compile(type, source) {
+      const object = gl.createShader(type);
+      gl.shaderSource(object, source);
+      gl.compileShader(object);
+      if (!gl.getShaderParameter(object, gl.COMPILE_STATUS)) {
+        const log = gl.getShaderInfoLog(object);
+        gl.deleteShader(object);
+        throw new Error(log);
+      }
+      return object;
+    }
+
+    function program(vertex, fragment, names) {
+      const vs = compile(gl.VERTEX_SHADER, vertex);
+      const fs = compile(gl.FRAGMENT_SHADER, fragment);
+      const object = gl.createProgram();
+      gl.attachShader(object, vs);
+      gl.attachShader(object, fs);
+      gl.linkProgram(object);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      if (!gl.getProgramParameter(object, gl.LINK_STATUS)) {
+        const log = gl.getProgramInfoLog(object);
+        gl.deleteProgram(object);
+        throw new Error(log);
+      }
+      return { object, uniform: Object.fromEntries(names.map(name =>
+        [name, gl.getUniformLocation(object, name)])) };
+    }
+
+    const crystals = program(shaders.crystalVertex, shaders.crystalFragment,
+      ['uEye', 'uCamera', 'uProjection', 'uTime']);
+    const background = program(shaders.screenVertex, shaders.backgroundFragment, []);
+    const lens = program(shaders.screenVertex, shaders.lensFragment,
+      ['uColor', 'uDepth', 'uResolution', 'uCursor', 'uDot', 'uFocus', 'uBlur']);
+    const vao = gl.createVertexArray();
+    const screen = gl.createVertexArray();
+    const vertices = gl.createBuffer();
+    const instances = gl.createBuffer();
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vertices);
+    gl.bufferData(gl.ARRAY_BUFFER, mesh, gl.STATIC_DRAW);
+    for (let i = 0; i < 3; i++) {
+      gl.enableVertexAttribArray(i);
+      gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 36, i * 12);
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, instances);
+    gl.bufferData(gl.ARRAY_BUFFER, capacity * stride * 4, gl.DYNAMIC_DRAW);
+    for (let i = 0; i < stride / 4; i++) {
+      const index = i + 3;
+      gl.enableVertexAttribArray(index);
+      gl.vertexAttribPointer(index, 4, gl.FLOAT, false, stride * 4, i * 16);
+      gl.vertexAttribDivisor(index, 1);
+    }
+    gl.bindVertexArray(null);
+    gl.useProgram(lens.object);
+    gl.uniform1i(lens.uniform.uColor, 0);
+    gl.uniform1i(lens.uniform.uDepth, 1);
+
+    const scene = gl.createFramebuffer();
+    const color = gl.createTexture();
+    const depth = gl.createTexture();
+
+    function allocate(texture, internalFormat, format, type, filter, width, height) {
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, width, height, 0, format, type, null);
+    }
+
+    function resize(width, height) {
+      gl.activeTexture(gl.TEXTURE0);
+      allocate(color, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR, width, height);
+      allocate(depth, gl.DEPTH_COMPONENT24, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT,
+        gl.NEAREST, width, height);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, scene);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, color, 0);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depth, 0);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        throw new Error('Could not allocate the scene depth and color targets.');
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
+
+    function draw(width, height, sceneData, camera, point) {
+      gl.viewport(0, 0, width, height);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, scene);
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+      gl.disable(gl.DEPTH_TEST);
+      gl.disable(gl.CULL_FACE);
+      gl.bindVertexArray(screen);
+      gl.useProgram(background.object);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      if (sceneData.count > 0) {
+        gl.enable(gl.DEPTH_TEST);
+        gl.enable(gl.CULL_FACE);
+        gl.useProgram(crystals.object);
+        gl.bindVertexArray(vao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, instances);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, sceneData.data, 0, sceneData.count * stride);
+        gl.uniform3fv(crystals.uniform.uEye, camera.eye);
+        gl.uniformMatrix3fv(crystals.uniform.uCamera, false, camera.basis);
+        gl.uniform2f(crystals.uniform.uProjection, camera.focalX, camera.focalY);
+        gl.uniform1f(crystals.uniform.uTime, sceneData.time);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, mesh.length / 9, sceneData.count);
+      }
+
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.disable(gl.DEPTH_TEST);
+      gl.disable(gl.CULL_FACE);
+      gl.bindVertexArray(screen);
+      gl.useProgram(lens.object);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, color);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, depth);
+      gl.uniform2f(lens.uniform.uResolution, width, height);
+      gl.uniform2f(lens.uniform.uCursor, point.x, 1 - point.y);
+      gl.uniform1f(lens.uniform.uDot, point.visible ? 1 : 0);
+      gl.uniform1f(lens.uniform.uFocus, camera.focus);
+      gl.uniform1f(lens.uniform.uBlur, Math.max(25, Math.min(58, height * .072)));
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+
+    return { draw, resize };
+  }
+
+  globalThis.CrystalRenderer = { createRenderer };
+})();
+
+
+(function () {
+  'use strict';
+
+  const canvas = document.querySelector('canvas');
+  const gl = canvas.getContext('webgl2', {
+    alpha: false, antialias: false, depth: false, stencil: false,
+    preserveDrawingBuffer: false, powerPreference: 'low-power',
+  });
+  if (!gl) {
+    canvas.dataset.status = 'webgl2-unavailable';
+    console.error('Crystal Stream requires WebGL 2.');
+    return;
+  }
+
+  const capacity = 4600;
+  const { createGrowth, createMesh } = CrystalGrowth;
+  const growth = createGrowth({ capacity });
+  const mesh = createMesh();
+  const chime = CrystalChime.createChime();
+  const camera = {
+    yaw: -.09, pitch: .045, distance: 7.2,
+    focalY: 2.24, focalX: 2.24, focus: 7.23,
+    basis: new Float32Array(9), eye: new Float32Array(3),
+  };
+  const demoPoint = { x: .5, y: .55, visible: false };
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  const inspection = new URLSearchParams(location.search).has('inspect');
+  let renderer;
+  let frameId = 0;
+  let lastFrame = 0;
+  let frameCount = 0;
+  let measuredFrames = 0;
+  let measuredMs = 0;
+  let lastReport = -1;
+  let scale = 1;
+  let overload = 0;
+  let resizePending = true;
+  let lost = false;
+  let automatic = !reducedMotion.matches;
+  let demoTime = 0;
+  let demoNext = 0;
+  let lastSampleTime = -Infinity;
+  let lastX = 0, lastY = 0, lastZ = 0;
+  let focusPoint = null;
+  let fractures = 0;
+  let lastShards = 0;
+
+  function updateView() {
+    const sy = Math.sin(camera.yaw), cy = Math.cos(camera.yaw);
+    const sp = Math.sin(camera.pitch), cp = Math.cos(camera.pitch);
+    // Columns are world-space camera right, up and backward.
+    camera.basis.set([cy, 0, -sy, -sy * sp, cp, -cy * sp, sy * cp, sp, cy * cp]);
+    camera.eye.set([sy * cp * camera.distance, sp * camera.distance, cy * cp * camera.distance]);
+  }
+
+  function resize() {
+    const dpr = Math.min(1.8, window.devicePixelRatio || 1);
+    const cssW = canvas.clientWidth || 1;
+    const cssH = canvas.clientHeight || 1;
+    const pixels = cssW * cssH * dpr * dpr;
+    const limit = Math.min(1, Math.sqrt(1050000 / pixels));
+    const width = Math.max(1, Math.round(cssW * dpr * limit * scale));
+    const height = Math.max(1, Math.round(cssH * dpr * limit * scale));
+    if (resizePending || canvas.width !== width || canvas.height !== height) {
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
+      renderer.resize(width, height);
+    }
+    camera.focalX = camera.focalY * cssH / cssW;
+    resizePending = false;
+  }
+
+  function atDepth(x, y, depth) {
+    const b = camera.basis;
+    const spanX = (2 * x - 1) * (camera.distance - depth) / camera.focalX;
+    const spanY = (1 - 2 * y) * (camera.distance - depth) / camera.focalY;
+    return [
+      b[0] * spanX + b[3] * spanY + b[6] * depth,
+      b[1] * spanX + b[4] * spanY + b[7] * depth,
+      b[2] * spanX + b[5] * spanY + b[8] * depth,
+    ];
+  }
+
+  function sample(x, y, strength, seedDepth = 0) {
+    const [wx, wy, wz] = atDepth(x, y, seedDepth);
+    const continued = growth.time - lastSampleTime < .19 &&
+      Math.hypot(wx - lastX, wy - lastY, wz - lastZ) < .85;
+    growth.emit(wx, wy, wz, strength,
+      continued ? wx - lastX : 0, continued ? wy - lastY : 0, continued ? wz - lastZ : 0);
+    lastSampleTime = growth.time;
+    lastX = wx;
+    lastY = wy;
+    lastZ = wz;
+  }
+
+  function traceDemo(t) {
+    const width = Math.min(.29, camera.focalX * .23);
+    const phase = t * 1.51;
+    demoPoint.x = .51 + width * (.83 * Math.sin(phase) + .16 * Math.sin(phase * 2.05 - .8));
+    demoPoint.y = .39 + .11 * Math.cos(phase * .96 + .65)
+      + .049 * Math.cos(phase * 1.96 - .9) - .023 * Math.sin(t * .67);
+    demoPoint.visible = true;
+    return .18 * Math.sin(phase * .86 - 1.35);
+  }
+
+  function warmStart() {
+    const interval = 1 / 27;
+    for (let t = -3.35; t < -.01; t += interval) {
+      growth.update(interval);
+      const z = traceDemo(t);
+      sample(demoPoint.x, demoPoint.y, 1.23, z);
+    }
+  }
+
+  function stopDemo() {
+    if (!automatic) return;
+    automatic = false;
+    demoPoint.visible = false;
+    lastSampleTime = -Infinity;
+  }
+
+  const input = CrystalInput.createInput(canvas, camera, (x, y, strength) => {
+    stopDemo();
+    sample(x, y, strength, .16 * Math.sin(growth.time * 1.6));
+  }, {
+    onGrow(x, y) {
+      const [wx, wy, wz] = atDepth(x, y, .16);
+      const b = camera.basis;
+      const lean = x < .5 ? .26 : -.20;
+      const axis = [
+        b[0] * lean + b[3] * .97 + b[6] * .22,
+        b[1] * lean + b[4] * .97 + b[7] * .22,
+        b[2] * lean + b[5] * .97 + b[8] * .22,
+      ];
+      focusPoint = [wx + .51 * axis[0], wy + .51 * axis[1], wz + .51 * axis[2]];
+      growth.hold(wx, wy, wz, axis);
+    },
+    onBreak(x, y, dx, dy, force) {
+      updateView();
+      const shards = growth.fracture(camera.basis, dx, dy, force);
+      focusPoint = null;
+      if (!shards) return;
+      fractures++;
+      lastShards = shards;
+      chime.ring(force, x);
+    },
+    onRelease() {
+      focusPoint = null;
+      growth.release();
+    },
+  });
+
+  function wake() {
+    if (!frameId && !document.hidden && !lost && renderer) {
+      frameId = requestAnimationFrame(frame);
+    }
+  }
+
+  function retireFrame() {
+    if (frameId) cancelAnimationFrame(frameId);
+    frameId = 0;
+    lastFrame = 0;
+    overload = 0;
+  }
+
+  function frame(now) {
+    frameId = 0;
+    if (document.hidden || lost) return;
+    const elapsed = lastFrame ? now - lastFrame : 16.67;
+    const dt = Math.min(.06, elapsed / 1000);
+    lastFrame = now;
+    if (growth.count > 120 && elapsed > 27 && elapsed < 220) {
+      overload += dt;
+    } else {
+      overload = Math.max(0, overload - dt * .7);
+    }
+    if (overload > .62 && scale > .65) {
+      scale = Math.max(.64, scale * .84);
+      resizePending = true;
+      overload = 0;
+    }
+    if (resizePending) resize();
+    updateView();
+    growth.update(dt);
+    input.update(growth.time, dt);
+    const b = camera.basis;
+    const targetFocus = focusPoint
+      ? camera.distance - (b[6] * focusPoint[0] + b[7] * focusPoint[1] + b[8] * focusPoint[2])
+      : camera.distance + .03;
+    camera.focus += (targetFocus - camera.focus) * (1 - Math.exp(-dt * 11));
+
+    if (automatic) {
+      demoTime += dt;
+      if (demoTime > 8.8) {
+        stopDemo();
+      } else {
+        const z = traceDemo(demoTime);
+        if (demoTime >= demoNext) {
+          sample(demoPoint.x, demoPoint.y, 1.14, z);
+          demoNext += 1 / 27;
+          if (demoNext < demoTime) demoNext = demoTime;
+        }
+      }
+    }
+
+    renderer.draw(canvas.width, canvas.height, growth, camera,
+      automatic ? demoPoint : input.point);
+    frameCount++;
+    const continuing = automatic || growth.count > 0 || input.engaged;
+    if (inspection && elapsed < 220) {
+      measuredFrames++;
+      measuredMs += elapsed;
+      if (growth.time - lastReport > .25 || !continuing) {
+        Object.assign(canvas.dataset, {
+          frames: frameCount, active: growth.count, scale: scale.toFixed(2),
+          fps: (1000 * measuredFrames / measuredMs).toFixed(1),
+          yaw: camera.yaw.toFixed(3), pitch: camera.pitch.toFixed(3),
+          gesture: input.gesture, held: String(growth.hasHeld),
+          fractures, lastShards, chimes: chime.played, audioReady: String(chime.ready),
+          focus: camera.focus.toFixed(3),
+          drawing: String(continuing), glError: gl.getError(),
+        });
+        lastReport = growth.time;
+      }
+    }
+    if (continuing) wake();
+    else lastFrame = 0;
+  }
+
+  function start() {
+    renderer = CrystalRenderer.createRenderer(gl, mesh, capacity, CRYSTAL_SHADERS);
+    resizePending = true;
+    resize();
+    updateView();
+    canvas.dataset.status = 'ready';
+  }
+
+  function onPointer(event) {
+    if (event.type === 'pointerdown' || event.type === 'pointermove') stopDemo();
+    if (event.type === 'pointerdown' || event.type === 'pointerup') void chime.unlock(event);
+    wake();
+  }
+
+  canvas.addEventListener('webglcontextlost', event => {
+    event.preventDefault();
+    lost = true;
+    retireFrame();
+    canvas.dataset.status = 'context-lost';
+  });
+  canvas.addEventListener('webglcontextrestored', () => {
+    lost = false;
+    start();
+    wake();
+  });
+  for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointerleave', 'pointercancel', 'lostpointercapture']) {
+    canvas.addEventListener(type, onPointer);
+  }
+  canvas.addEventListener('touchend', event => void chime.unlock(event), { passive: true });
+  new ResizeObserver(() => {
+    resizePending = true;
+    wake();
+  }).observe(canvas);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) retireFrame();
+    else wake();
+  });
+  window.addEventListener('pagehide', retireFrame);
+  window.addEventListener('pageshow', wake);
+  reducedMotion.addEventListener('change', event => {
+    if (event.matches) stopDemo();
+    wake();
+  });
+
+  try {
+    start();
+    if (automatic) warmStart();
+    wake();
+  } catch (error) {
+    canvas.dataset.status = 'renderer-error';
+    console.error(error);
+  }
+})();
+
+</script>
+</body>
+</html>
