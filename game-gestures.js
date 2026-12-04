@@ -29,6 +29,9 @@
   }
   function up(e,now){
    if(!points.has(e.pointerId))return;
+   // Touch/pen acquire browser user activation on release, unlike a mouse.
+   // Resume in this synchronous event stack before dispatching its tap sound.
+   if(e.pointerType==='touch'||e.pointerType==='pen')call('unlock');
    // A long press between low-rate frames still becomes a hold, never a split.
    tick(now);
    if(gesture?.id===e.pointerId){

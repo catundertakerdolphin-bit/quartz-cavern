@@ -6,9 +6,9 @@ const vm = require('node:vm');
 const { test } = require('node:test');
 const sourcePath = path.join(__dirname, 'interaction-audio.js');
 
-function harness({ unsupported = false, deferredResume = false, deferredSuspend = false, failResume = false } = {}) {
+function harness({ unsupported = false, deferredResume = false, deferredSuspend = false, failResume = false, activationRequired = false } = {}) {
   const contexts = [], timers = new Map(), documentEvents = new Map(), windowEvents = new Map();
-  let now = 0, timerId = 0;
+  let now = 0, timerId = 0, activation = false;
   class Param {
     constructor(value = 0) { this.value = value; this.events = []; }
     setValueAtTime(v, t) { assert(Number.isFinite(v)); this.value = v; this.events.push(['set', v, t]); }
@@ -27,7 +27,7 @@ function harness({ unsupported = false, deferredResume = false, deferredSuspend 
     constructor() {
       this.state = 'suspended'; this.currentTime = 0; this.nodes = []; this.oscillators = [];
       this.events = new Map(); this.resumes = this.suspends = this.closes = 0;
-      this.pendingResumes = []; this.pendingSuspends = [];
+      this.pendingResumes = []; this.pendingSuspends = []; this.blockedResumes = []; this.resumeActivations = [];
       this.destination = new Node(this, 'destination'); contexts.push(this);
     }
     addEventListener(name, fn) { this.events.set(name, fn); }
@@ -35,9 +35,11 @@ function harness({ unsupported = false, deferredResume = false, deferredSuspend 
     setState(value) { this.state = value; this.events.get('statechange')?.(); }
     resume() {
       this.resumes++;
+      this.resumeActivations.push(activation);
       if (failResume) return Promise.reject(new Error('resume denied'));
-      if (deferredResume) return new Promise(resolve => this.pendingResumes.push(() => { if (this.state !== 'closed') this.setState('running'); resolve(); }));
-      this.setState('running'); return Promise.resolve();
+      if (activationRequired && !activation && this.state !== 'running') return new Promise(resolve => this.blockedResumes.push(resolve));
+      if (deferredResume) return new Promise(resolve => this.pendingResumes.push(() => { if (this.state !== 'closed') this.setState('running'); this.blockedResumes.splice(0).forEach(done => done()); resolve(); }));
+      this.setState('running'); this.blockedResumes.splice(0).forEach(resolve => resolve()); return Promise.resolve();
     }
     resolveResumes() { this.pendingResumes.splice(0).forEach(fn => fn()); }
     suspend() {
@@ -87,7 +89,9 @@ function harness({ unsupported = false, deferredResume = false, deferredSuspend 
     }
     move(end); await flush();
   }
-  return { contexts, timers, documentEvents, windowEvents, advance, flush,
+  return { window, contexts, timers, documentEvents, windowEvents, advance, flush,
+    wallTime: () => now,
+    activate(fn) { activation = true; try { return fn(); } finally { activation = false; } },
     create: () => window.createCavernInteractionAudio(),
     active: () => contexts.flatMap(c => c.oscillators).filter(n => !n.ended),
     hidden: async value => { document.hidden = value; documentEvents.get('visibilitychange')?.(); await flush(); },
@@ -293,4 +297,124 @@ test('harmonic motifs reserve capacity atomically and rapid groups remain below 
   await h.advance(1000);
   for (let i = 0; i < 100; i++) { a.merge(i); a.burst(i); a.rebirth(i); assert(h.active().length <= 12); }
   await h.advance(2200); assert.equal(h.active().length, 0); await finish(h, a);
+});
+
+function mobilePlay(h) {
+  for (const name of ['firefly-game.js', 'game-gestures.js', 'game-controller.js']) {
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, name), 'utf8'), { window: h.window, console, Date: { now: h.wallTime } });
+  }
+  h.window.CavernTracking = { projectVisible: frame => frame.particles.filter((p, i) => frame.visibility?.[i * 4] && p.trackable).map(p => ({ ...p, x: 100, y: 100, scale: 100 })) };
+  let picks = 0;
+  const play = h.window.createCavernPlay({ seeds: JSON.parse(fs.readFileSync(path.join(__dirname, 'fireflies.json'))),
+    renderer: { pickCrystal: () => { picks++; return 0; } } });
+  play.setEnabled(true); play.advance(.016, 0, 0);
+  function frame() {
+    const snapshot = play.snapshot();
+    play.useFrame({ width: 400, height: 700, camera: [0, 2, 8], sceneTime: 0, particles: snapshot.particles },
+      Uint8Array.from({ length: snapshot.particles.length * 4 }, (_, i) => i % 4 === 0 ? 255 : 0));
+  }
+  frame(); return { play, frame, picks: () => picks };
+}
+
+test('first touch tap unlocks on pointerup and attaches real split audio to the visible split', async () => {
+  const h = harness({ activationRequired: true }), { play } = mobilePlay(h);
+  const point = { pointerId: 1, pointerType: 'touch', clientX: 100, clientY: 100 };
+  play.pointer('down', point, 0); await h.flush();
+  h.activate(() => play.pointer('up', point, 90)); await h.flush();
+  assert.equal(play.snapshot().particles.filter(p => p.generation === 1).length, 3, 'the tap visually splits the root');
+  assert.equal(h.contexts[0].state, 'running', 'mobile AudioContext must be resumed in the activated pointerup stack');
+  assert(h.contexts[0].resumeActivations.includes(true)); assert.equal(h.active().length, 2, 'the first visible split must have its two-note sound');
+  play.dispose(); await h.advance(200);
+});
+
+test('first touch tap on crystal ID zero unlocks and produces its real bell', async () => {
+  const h = harness({ activationRequired: true }), { play, picks } = mobilePlay(h);
+  const point = { pointerId: 1, pointerType: 'touch', clientX: 350, clientY: 500 };
+  play.pointer('down', point, 0); await h.flush();
+  h.activate(() => play.pointer('up', point, 110)); await h.flush();
+  assert.equal(picks(), 1, 'GPU picking is reached for the crystal');
+  assert.equal(h.contexts[0].state, 'running'); assert.equal(h.active().length, 1, 'crystal ID 0 must produce its bell');
+  assert(pitch(h.active()[0].frequency.value) >= 74); play.dispose(); await h.advance(200);
+});
+
+test('an activated retry reissues resume without replacing a blocked unlock or creating a second context', async () => {
+  const h = harness({ activationRequired: true }), a = h.create();
+  const first = a.unlock(), c = h.contexts[0]; assert.equal(c.state, 'suspended');
+  const retry = h.activate(() => a.unlock({ retry: true }));
+  assert.equal(c.state, 'running', 'retry must call resume synchronously in the new activation stack');
+  assert.equal(retry, first); assert.equal(await first, true); assert.equal(h.contexts.length, 1);
+  await finish(h, a);
+});
+
+test('a later touch recovers an interrupted mobile context and preserves explicit mute', async () => {
+  const h = harness({ activationRequired: true }), { play, frame } = mobilePlay(h);
+  const point = { pointerId: 1, pointerType: 'touch', clientX: 100, clientY: 100 };
+  async function tap(at) { frame(); play.pointer('down', point, at); h.activate(() => play.pointer('up', point, at + 90)); await h.flush(); }
+  await tap(0); const c = h.contexts[0]; assert.equal(c.state, 'running'); await h.advance(1000);
+  c.setState('interrupted'); await tap(1100);
+  assert.equal(c.state, 'running'); assert.equal(h.contexts.length, 1); assert.equal(h.active().length, 2);
+  await h.advance(1000); play.setMuted(true); const count = c.oscillators.length, resumes = c.resumes;
+  await tap(2200); assert.equal(c.resumes, resumes); assert.equal(c.oscillators.length, count); assert.equal(play.audible, false);
+  play.setMuted(false); await tap(3300); assert(c.oscillators.length > count); play.dispose(); await h.advance(200);
+});
+
+test('touch activation never overrides mute selected before the first interaction', async () => {
+  const h = harness({ activationRequired: true }), { play } = mobilePlay(h);
+  play.setMuted(true);
+  const point = { pointerId: 1, pointerType: 'touch', clientX: 100, clientY: 100 };
+  play.pointer('down', point, 0); h.activate(() => play.pointer('up', point, 90)); await h.flush();
+  assert.equal(play.snapshot().particles.filter(p => p.generation === 1).length, 3);
+  assert.equal(h.contexts.length, 0); assert.equal(play.audible, false); play.dispose();
+});
+
+test('a current first tap survives a 400ms cold audio resume without losing its split sound', async () => {
+  const h = harness({ activationRequired: true, deferredResume: true }), { play } = mobilePlay(h);
+  const point = { pointerId: 1, pointerType: 'touch', clientX: 100, clientY: 100 };
+  play.pointer('down', point, 0); h.activate(() => play.pointer('up', point, 90));
+  await h.advance(400); h.contexts[0].resolveResumes(); await h.flush();
+  assert.equal(h.contexts[0].state, 'running'); assert.equal(h.active().length, 2);
+  play.dispose(); await h.advance(200);
+});
+
+test('cold audio startup keeps only the most recent tap, never a burst of queued notes', async () => {
+  const h = harness({ activationRequired: true, deferredResume: true }), { play } = mobilePlay(h);
+  const fly = { pointerId: 1, pointerType: 'touch', clientX: 100, clientY: 100 };
+  play.pointer('down', fly, 0); h.activate(() => play.pointer('up', fly, 90)); await h.advance(200);
+  const crystal = { ...fly, pointerId: 2, clientX: 350, clientY: 500 };
+  play.pointer('down', crystal, 200); h.activate(() => play.pointer('up', crystal, 290));
+  await h.advance(400); h.contexts[0].resolveResumes(); await h.flush();
+  assert.equal(h.active().length, 1, 'only the current crystal tap should sound');
+  assert(pitch(h.active()[0].frequency.value) >= 74); play.dispose(); await h.advance(200);
+});
+
+test('reset and excessive startup delay both cancel pending tap feedback', async () => {
+  for (const reset of [true, false]) {
+    const h = harness({ activationRequired: true, deferredResume: true }), { play } = mobilePlay(h);
+    const point = { pointerId: 1, pointerType: 'touch', clientX: 100, clientY: 100 };
+    play.pointer('down', point, 0); h.activate(() => play.pointer('up', point, 90));
+    await h.advance(reset ? 400 : 1600); if (reset) play.reset();
+    h.contexts[0].resolveResumes(); await h.flush(); assert.equal(h.active().length, 0);
+    play.dispose(); await h.advance(200);
+  }
+});
+
+test('visibility or mute invalidation cannot strand the first returning gesture on an obsolete pending unlock', async () => {
+  for (const kind of ['visibility', 'mute']) {
+    const h = harness({ activationRequired: true }), a = h.create(), old = a.unlock();
+    if (kind === 'visibility') { await h.hidden(true); await h.hidden(false); }
+    else { a.setMuted(true); a.setMuted(false); }
+    const fresh = h.activate(() => a.unlock({ retry: true }));
+    assert.notEqual(fresh, old); assert.equal(await fresh, true); assert.equal(await old, false);
+    assert.equal(a.crystal(0), true); await finish(h, a);
+  }
+});
+
+test('an obsolete rejected controller unlock cannot overwrite a later successful sound state', async () => {
+  const h = harness(), { play } = mobilePlay(h);
+  let rejectOld, attempts = 0;
+  h.window.createCavernInteractionAudio = () => ({ setVolume() {}, setMuted() {}, release() {}, dispose() {},
+    unlock() { return ++attempts === 1 ? new Promise((resolve, reject) => { rejectOld = reject; }) : Promise.resolve(true); } });
+  play.unlock(); play.unlock(); await h.flush(); assert.equal(play.audible, true);
+  rejectOld(new Error('old activation denied')); await h.flush(); assert.equal(play.audible, true);
+  play.dispose();
 });

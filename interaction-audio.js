@@ -114,9 +114,16 @@
       return operation;
     }
 
-    function unlock() {
+    function unlock(options = {}) {
       if (disposed || muted || inactive()) return Promise.resolve(false);
-      if (pending) return pending;
+      if (pending) {
+        // An early touch pointerdown may leave resume pending without activation.
+        // A new trusted release must retry it synchronously, not just await it.
+        if (options?.retry && context && context.state !== 'running') {
+          try { Promise.resolve(context.resume()).catch(() => {}); } catch (_) { /* The original unlock still owns its result. */ }
+        }
+        return pending;
+      }
       clearHideTimer();
       const request = epoch;
       let immediate;
@@ -238,14 +245,14 @@
     function setMuted(value) {
       if (disposed) return;
       muted = !!value;
-      if (muted) { epoch++; releaseAll(.04); }
+      if (muted) { epoch++; pending = null; releaseAll(.04); }
       if (graph) ramp(graph.master.gain, muted || inactive() ? 0 : volume, .04);
     }
 
     function onVisibility() {
       clearHideTimer();
       if (!hidden() || disposed) return;
-      epoch++; unlocked = false;
+      epoch++; unlocked = false; pending = null;
       releaseAll(.04);
       if (graph) ramp(graph.master.gain, 0, .04);
       if (context) hideTimer = later(() => { hideTimer = null; if (hidden()) suspendNow(); }, 75);
