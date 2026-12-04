@@ -1,0 +1,339 @@
+<!doctype html><html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Quartz Cavern</title>
+<style>
+:root {
+  color-scheme:dark;
+  --ice:#f1f4ee;
+  --soft:#d4dcda;
+  --muted:#b6c4c3;
+  --panel:#172127;
+  --accent:#ded7bd;
+  --left:max(26px,env(safe-area-inset-left));
+  --right:max(26px,env(safe-area-inset-right));
+  --top:max(14px,env(safe-area-inset-top));
+  --bottom:max(13px,env(safe-area-inset-bottom));
+  font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+}
+* {box-sizing:border-box}
+[hidden] {display:none!important}
+html,body {width:100%;height:100%;margin:0;overflow:hidden;background:#10181c;color:var(--ice)}
+canvas,.still,.veil {position:fixed;inset:0;width:100%;height:100%;height:100dvh}
+canvas {display:block;touch-action:none;cursor:grab;visibility:hidden}
+canvas.live,#tracking-layer {visibility:visible}
+canvas:active {cursor:grabbing}
+#tracking-layer {pointer-events:none;z-index:2}
+.still {background:#18242c}
+.still.gone {visibility:hidden}
+#poster {width:100%;height:100%;object-fit:contain}
+.veil {pointer-events:none;background:linear-gradient(180deg,#081216a3,transparent 15%,transparent 84%,#0612169c)}
+.tag,.toolbar,.footer,.help,#game-help {position:fixed;z-index:4}
+.tag,.toolbar,.footer,.help,#game-help,button {text-shadow:0 1px 5px #091218}
+.tag {left:var(--left);top:var(--top);height:42px;display:flex;align-items:center;pointer-events:none}
+.tag h1 {margin:0;font:normal 25px/1.05 "Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;letter-spacing:-.035em}
+.toolbar {top:var(--top);right:var(--right);display:flex;align-items:center;gap:20px}
+.camera,.utility,.camera-options,.footer-actions {display:flex;align-items:center;gap:2px}
+button,.footer a {display:inline-flex;align-items:center;justify-content:center;min-height:42px;min-width:42px;padding:0 10px;border:0;border-radius:4px;background:transparent;color:var(--soft);font:inherit;text-decoration:none;line-height:1;white-space:nowrap;cursor:pointer}
+button:not(:disabled):hover,.footer a:hover {background:#e1ede813;color:white}
+button[aria-pressed="true"],button[aria-expanded="true"] {background:#e1ede815;color:white}
+button:disabled {color:#b5bfbe;opacity:.52;cursor:default}
+button:disabled[aria-pressed="true"] {opacity:.84}
+:focus-visible {outline:1px solid #ece6cb;outline-offset:2px}
+canvas:focus-visible {outline-offset:-4px}
+.debug-panel {position:fixed;z-index:6;top:calc(var(--top) + 52px);right:var(--right);bottom:auto;max-height:calc(100dvh - var(--top) - var(--bottom) - 115px);width:310px;max-width:calc(100vw - var(--left) - var(--right));overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#627373 transparent;background:#172127f5;border-radius:8px;padding:0 18px 12px;box-shadow:0 8px 32px #07101545}
+.panel-heading {position:sticky;top:0;z-index:1;background:var(--panel);display:flex;align-items:center;justify-content:space-between;min-height:48px}
+.panel-heading h2 {margin:0;font:normal 21px/1.2 "Iowan Old Style",Georgia,serif;letter-spacing:-.035em}
+.panel-heading button {margin-right:-9px;font-size:22px;color:var(--muted)}
+.camera-options {margin:0 -4px 6px;justify-content:space-between}
+.camera-options button,.panel-reset {font-size:12px}
+.camera-options button {padding:0 6px}
+.setting {display:grid;grid-template-columns:minmax(0,1fr) 76px;align-items:center;gap:12px;min-height:37px}
+.setting-label {display:flex;align-items:baseline;justify-content:space-between;gap:5px;font-size:12px}
+.setting output {color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}
+input[type="range"] {appearance:none;display:block;min-width:0;width:100%;height:32px;margin:0;background:transparent;cursor:pointer}
+input[type="range"]::-webkit-slider-runnable-track {height:2px;background:#566566;border-radius:1px}
+input[type="range"]::-moz-range-track {height:2px;background:#566566;border-radius:1px}
+input[type="range"]::-webkit-slider-thumb {appearance:none;width:10px;height:10px;border:0;border-radius:50%;margin-top:-4px;background:var(--accent)}
+input[type="range"]::-moz-range-thumb {width:10px;height:10px;border:0;border-radius:50%;background:var(--accent)}
+input:disabled {opacity:.45}
+.audio-controls,.effects-controls {margin-top:6px}
+.tracking-note {color:var(--muted);font-size:12px;margin:12px 0 3px}
+.check-setting {display:flex;align-items:center;gap:8px;min-height:38px;font-size:12px;cursor:pointer}
+.check-setting input {width:15px;height:15px;accent-color:var(--accent)}
+.panel-reset {margin:8px 0 0 -8px;padding:0 8px;color:var(--muted)}
+.footer {left:var(--left);right:var(--right);bottom:var(--bottom);display:flex;align-items:center;justify-content:space-between;pointer-events:none}
+.footer a,.footer-actions button {pointer-events:auto;font-size:12px}
+.footer a {margin-left:-8px;padding:0 8px;text-decoration:underline;text-underline-offset:.24em;text-decoration-color:#d4dcda78}
+.footer-actions {gap:10px}
+.footer-actions button {padding:0 6px}
+.help,#game-help,.audio-status {left:var(--left);right:var(--right);bottom:calc(var(--bottom) + 48px);margin:auto;max-width:480px;text-align:center;color:var(--soft);font-size:12px;line-height:1.5;pointer-events:none}
+.audio-status {position:fixed;z-index:7;bottom:calc(var(--bottom) + 83px);text-shadow:0 1px 5px #071015}
+body.tracking-on .help {visibility:hidden}
+body.moon-palette {--accent:#dad9ee}
+body.clean-frame .tag,body.clean-frame .toolbar,body.clean-frame .debug-panel,body.clean-frame .tracking-tools,body.clean-frame .footer,body.clean-frame .help,body.clean-frame .audio-status,body.clean-frame #game-help {visibility:hidden}
+body.clean-frame canvas:focus-visible {outline:none}
+@media(max-width:700px) {
+  :root {--left:max(16px,env(safe-area-inset-left));--right:max(16px,env(safe-area-inset-right));--top:max(8px,env(safe-area-inset-top));--bottom:max(6px,env(safe-area-inset-bottom))}
+  .tag h1 {font-size:23px}
+  .toolbar {top:calc(var(--top) + 42px);left:var(--left);right:auto;gap:0}
+  .camera {margin-left:-8px}
+  .utility {position:fixed;right:var(--right);top:var(--top)}
+  .toolbar button {padding:0 8px}
+  .debug-panel {top:calc(var(--top) + 89px);max-height:calc(100dvh - var(--top) - var(--bottom) - 143px)}
+  .footer-actions {gap:0}
+  .help,#game-help {text-wrap:balance}
+}
+@media(pointer:coarse) {
+  button,.footer a {min-height:44px;min-width:44px}
+  input[type="range"],.check-setting {min-height:42px}
+}
+@media(max-height:480px) {
+  .debug-panel {top:calc(var(--top) + 47px);max-height:calc(100dvh - var(--top) - var(--bottom) - 97px)}
+  .help,#game-help {bottom:calc(var(--bottom) + 35px)}
+}
+@media(max-height:480px) and (max-width:700px) {
+  .debug-panel {top:calc(var(--top) + 85px);max-height:calc(100dvh - var(--top) - var(--bottom) - 135px)}
+}
+</style></head>
+<body>
+<div class="still" id="still"><picture><source media="(max-aspect-ratio: 3/4)" srcset="__MOBILE__"><img id="poster" src="__POSTER__" alt="Clear quartz beside a cave pool, lit from above."></picture></div>
+<canvas id="view" tabindex="0" aria-label="Quartz Cavern. Use arrow keys to orbit, plus and minus to zoom. In Play, press Enter to split a firefly or hold Space to gather the swarm."></canvas>
+<canvas id="tracking-layer" aria-hidden="true"></canvas>
+<div class="veil" aria-hidden="true"></div>
+<header class="tag"><h1>Quartz Cavern</h1></header>
+<nav class="toolbar" aria-label="Cavern controls"><div class="camera">
+<button type="button" aria-pressed="false" id="orbit" disabled>Orbit</button>
+<button type="button" aria-pressed="false" id="tracking" disabled>Tracking</button>
+<button type="button" aria-pressed="false" id="game" disabled>Play</button>
+<button type="button" id="palette" aria-pressed="false" aria-label="Moonlight" disabled>Moon</button>
+</div><div class="utility"><button type="button" id="sound" aria-pressed="false" aria-label="Turn sound on">Sound</button><button type="button" id="settings" aria-expanded="false" aria-controls="debug-panel">Scene</button></div></nav>
+<aside id="debug-panel" class="debug-panel" aria-labelledby="settings-title" hidden>
+<div class="panel-heading"><h2 id="settings-title">Scene settings</h2><button id="settings-close" type="button" aria-label="Close scene settings">×</button></div>
+<div class="camera-options" role="group" aria-label="Camera controls">
+<button type="button" id="near" aria-label="Zoom in" disabled>+</button>
+<button type="button" id="far" aria-label="Zoom out" disabled>−</button>
+<button type="button" id="reset" aria-label="Reset camera" disabled>Reset</button>
+<button type="button" id="detail" aria-pressed="false" disabled>High detail</button>
+</div>
+<div class="setting"><div class="setting-label"><label for="roughness">Facet roughness</label><output id="roughness-value" for="roughness">0.62</output></div><input id="roughness" type="range" min="0" max="1" step="0.01" value="0.62" disabled></div>
+<div class="setting"><div class="setting-label"><label for="clarity">Clarity</label><output id="clarity-value" for="clarity">0.72</output></div><input id="clarity" type="range" min="0" max="1" step="0.01" value="0.72" disabled></div>
+<div class="setting"><div class="setting-label"><label for="ior">Refractive index</label><output id="ior-value" for="ior">1.46</output></div><input id="ior" type="range" min="1.05" max="1.85" step="0.01" value="1.46" disabled></div>
+<div class="setting"><div class="setting-label"><label for="warmth">Warmth</label><output id="warmth-value" for="warmth">0.65</output></div><input id="warmth" type="range" min="0" max="1" step="0.01" value="0.65" disabled></div>
+<div class="setting"><div class="setting-label"><label for="light">Light intensity</label><output id="light-value" for="light">1.15</output></div><input id="light" type="range" min="0.3" max="2.5" step="0.01" value="1.15" disabled></div>
+<div class="setting"><div class="setting-label"><label for="caustics">Caustics</label><output id="caustics-value" for="caustics">1.15</output></div><input id="caustics" type="range" min="0" max="2.5" step="0.01" value="1.15" disabled></div>
+<div class="setting"><div class="setting-label"><label for="water">Water ripples</label><output id="water-value" for="water">1.00</output></div><input id="water" type="range" min="0" max="2" step="0.01" value="1" disabled></div>
+<div class="setting"><div class="setting-label"><label for="mist">Mist</label><output id="mist-value" for="mist">0.65</output></div><input id="mist" type="range" min="0" max="1.5" step="0.01" value="0.65" disabled></div>
+<div class="setting"><div class="setting-label"><label for="fireflies">Fireflies</label><output id="fireflies-value" for="fireflies">0.65</output></div><input id="fireflies" type="range" min="0" max="1.5" step="0.01" value="0.65" disabled></div>
+<div class="setting"><div class="setting-label"><label for="exposure">Exposure</label><output id="exposure-value" for="exposure">1.45</output></div><input id="exposure" type="range" min="0.65" max="2.4" step="0.01" value="1.45" disabled></div>
+<div class="setting"><div class="setting-label"><label for="crystal-detail">Small crystals</label><output id="crystal-detail-value" for="crystal-detail">0.80</output></div><input id="crystal-detail" type="range" min="0" max="1" step="0.01" value="0.8" disabled></div>
+<div class="effects-controls"><p class="tracking-note" id="palette-caption">Warm light</p><div class="setting"><div class="setting-label"><label for="diffusion">Light diffusion</label><output id="diffusion-value" for="diffusion">0.40</output></div><input id="diffusion" type="range" min="0" max="1" step="0.01" value="0.4" disabled></div>
+<div class="setting"><div class="setting-label"><label for="dispersion">Dispersion</label><output id="dispersion-value" for="dispersion">0.24</output></div><input id="dispersion" type="range" min="0" max="1" step="0.01" value="0.24" disabled></div>
+<div class="setting"><div class="setting-label"><label for="dust">Light dust</label><output id="dust-value" for="dust">0.22</output></div><input id="dust" type="range" min="0" max="1" step="0.01" value="0.22" disabled></div>
+<div class="setting"><div class="setting-label"><label for="rose">Rose tint</label><output id="rose-value" for="rose">0.42</output></div><input id="rose" type="range" min="0" max="1" step="0.01" value="0.42" disabled></div></div>
+<div class="audio-controls setting"><div class="setting-label"><label for="volume">Volume</label><output id="volume-value" for="volume">25%</output></div><input id="volume" type="range" min="0" max="100" step="1" value="25"></div>
+<button class="panel-reset" id="settings-reset" type="button" disabled>Reset scene settings</button>
+</aside>
+<div id="game-help" role="status" hidden>Tap to split. Hold to gather the swarm.</div>
+<aside id="tracking-panel" class="debug-panel" aria-labelledby="tracking-title" hidden>
+<div class="panel-heading"><h2 id="tracking-title">Tracking settings</h2><button id="tracking-close" type="button" aria-label="Close tracking settings">×</button></div>
+<div class="setting"><div class="setting-label"><label for="track-maxTargets">Target limit</label><output id="track-maxTargets-value" for="track-maxTargets">12</output></div><input id="track-maxTargets" type="range" min="1" max="12" step="1" value="12"></div>
+<div class="setting"><div class="setting-label"><label for="track-captureRate">Capture rate</label><output id="track-captureRate-value" for="track-captureRate">24</output></div><input id="track-captureRate" type="range" min="1" max="24" step="0.5" value="24"></div>
+<div class="setting"><div class="setting-label"><label for="track-boxSize">Box size</label><output id="track-boxSize-value" for="track-boxSize">13 px</output></div><input id="track-boxSize" type="range" min="12" max="40" step="1" value="13"></div>
+<div class="setting"><div class="setting-label"><label for="track-lineWidth">Line width</label><output id="track-lineWidth-value" for="track-lineWidth">1.02 px</output></div><input id="track-lineWidth" type="range" min="0.5" max="2" step="0.1" value="1.7"></div>
+<div class="setting"><div class="setting-label"><label for="track-curve">Curve</label><output id="track-curve-value" for="track-curve">0.6</output></div><input id="track-curve" type="range" min="0" max="1" step="0.05" value="0.6"></div>
+<div class="setting"><div class="setting-label"><label for="track-connections">Connections</label><output id="track-connections-value" for="track-connections">7</output></div><input id="track-connections" type="range" min="0" max="8" step="1" value="7"></div>
+<div class="setting"><div class="setting-label"><label for="track-orbitSpeed">Orbit speed</label><output id="track-orbitSpeed-value" for="track-orbitSpeed">1</output></div><input id="track-orbitSpeed" type="range" min="0.1" max="2" step="0.1" value="1"></div>
+<div class="setting"><div class="setting-label"><label for="track-duty">Active targets</label><output id="track-duty-value" for="track-duty">0.38</output></div><input id="track-duty" type="range" min="0.15" max="1" step="0.01" value="0.38"></div>
+<div class="setting"><div class="setting-label"><label for="track-trail">Trail duration</label><output id="track-trail-value" for="track-trail">0.40 s</output></div><input id="track-trail" type="range" min="0" max="0.8" step="0.01" value="0.4"></div>
+<label class="check-setting" for="track-dashed"><input id="track-dashed" type="checkbox" checked>Dashed lines</label>
+<label class="check-setting"><input id="track-labels" type="checkbox" checked>XYZ coordinates</label>
+<button class="panel-reset" id="tracking-reset" type="button">Reset tracking settings</button>
+</aside>
+<footer class="footer"><a id="telegram" href="https://t.me/votposmotrim" target="_blank" rel="noopener noreferrer">Arseniy’s Telegram</a><div class="footer-actions"><div id="game-tools" hidden><button type="button" id="game-reset">New swarm</button></div><div id="tracking-tools" class="tracking-tools" hidden><button id="tracking-settings" type="button" aria-expanded="false" aria-controls="tracking-panel">Tracking settings</button></div></div></footer>
+<div class="help" id="help" role="status">Opening the cavern…</div><div class="audio-status" id="audio-status" role="status"></div>
+<noscript><style>.toolbar,.debug-panel,.help,.tracking-tools{display:none}</style></noscript>
+<script id="fragment" type="text/plain">__SHADER__</script>
+<script id="audio">__AUDIO__</script>
+<script id="tracking-engine">__TRACKING__</script>
+<script id="tracking-visibility">__VISIBILITY__</script>
+<script id="post-fragment" type="x-shader/x-fragment">__POST_SHADER__</script>
+<script>__POST_PROCESS__</script>
+<script id="firefly-data" type="application/json">__FIREFLY_DATA__</script>
+<script id="firefly-game">__FIREFLY_GAME__</script>
+<script id="game-gestures">__GAME_GESTURES__</script>
+<script id="interaction-audio">__INTERACTION_AUDIO__</script>
+<script id="game-renderer">__GAME_RENDERER__</script>
+<script id="game-controller">__GAME_CONTROLLER__</script>
+<script id="scene">
+(()=>{
+"use strict";
+const c=document.querySelector('#view'),help=document.querySelector('#help'),still=document.querySelector('#still'),el=id=>document.getElementById(id);
+const params=[{"id":"roughness","uniform":"uRoughness","label":"Facet roughness","value":0.62,"min":0,"max":1},{"id":"clarity","uniform":"uClarity","label":"Clarity","value":0.72,"min":0,"max":1},{"id":"ior","uniform":"uIOR","label":"Refractive index","value":1.46,"min":1.05,"max":1.85},{"id":"warmth","uniform":"uWarmth","label":"Warmth","value":0.65,"min":0,"max":1},{"id":"light","uniform":"uLight","label":"Light intensity","value":1.15,"min":0.3,"max":2.5},{"id":"caustics","uniform":"uCaustics","label":"Caustics","value":1.15,"min":0,"max":2.5},{"id":"water","uniform":"uWater","label":"Water ripples","value":1,"min":0,"max":2},{"id":"mist","uniform":"uMist","label":"Mist","value":0.65,"min":0,"max":1.5},{"id":"fireflies","uniform":"uFireflies","label":"Fireflies","value":0.65,"min":0,"max":1.5},{"id":"exposure","uniform":"uExposure","label":"Exposure","value":1.45,"min":0.65,"max":2.4},{"id":"crystal-detail","uniform":"uCrystalDetail","label":"Small crystals","value":0.8,"min":0,"max":1},{"id":"diffusion","uniform":"uDiffusion","label":"Light diffusion","value":0.4,"min":0,"max":1},{"id":"dispersion","uniform":"uDispersion","label":"Dispersion","value":0.24,"min":0,"max":1},{"id":"dust","uniform":"uDust","label":"Light dust","value":0.22,"min":0,"max":1},{"id":"rose","uniform":"uRose","label":"Rose tint","value":0.42,"min":0,"max":1}];
+const controls=['game','palette','tracking','orbit','near','far','reset','detail','settings-reset',...params.map(p=>p.id)],storageKey='quartz-cavern.settings.v1';
+const clamp=(x,a,b)=>Math.min(b,Math.max(a,x));
+let values=Object.fromEntries(params.map(p=>[p.uniform,p.value])),volume=25,palette='warm';
+try{const saved=JSON.parse(window.localStorage.getItem(storageKey));if(saved&&saved.version===1){palette=saved.palette==='moon'?'moon':'warm';for(const p of params){const n=saved.values?.[p.uniform];if(typeof n==='number'&&Number.isFinite(n))values[p.uniform]=clamp(n,p.min,p.max);}if(typeof saved.volume==='number'&&Number.isFinite(saved.volume))volume=clamp(saved.volume,0,100);}}catch{}
+function persist(){try{window.localStorage.setItem(storageKey,JSON.stringify({version:1,values,volume,palette}));}catch{}}
+let play=null,gameRenderer=null,gamePriorTracking=false;
+let moonMix=palette==='moon'?1:0,cleanFrame=false;
+function displayPalette(){const playing=!!play?.active,isMoon=playing||palette==='moon';el('palette').setAttribute('aria-pressed',isMoon);document.body.classList.toggle('moon-palette',isMoon);el('palette-caption').textContent=playing?'Hold a firefly to warm the light.':(isMoon?'Moonlight':'Warm light');}
+el('palette').onclick=()=>{palette=palette==='moon'?'warm':'moon';displayPalette();persist();user();};
+displayPalette();
+let gl,program,vao,un,post=null,live=false,high=false,last=0,clock=0,dirty=true,raf=0,lastDraw=0;
+const trackingParams=[{"key":"maxTargets","label":"Target limit","value":12,"min":1,"max":12},{"key":"captureRate","label":"Capture rate","value":24,"min":1,"max":24},{"key":"boxSize","label":"Box size","value":13,"min":12,"max":40},{"key":"lineWidth","label":"Line width","value":1.7,"min":0.5,"max":2},{"key":"curve","label":"Curve","value":0.6,"min":0,"max":1},{"key":"connections","label":"Connections","value":7,"min":0,"max":8},{"key":"orbitSpeed","label":"Orbit speed","value":1,"min":0.1,"max":2},{"key":"duty","label":"Active targets","value":0.38,"min":0.15,"max":1},{"key":"trail","label":"Trail duration","value":0.4,"min":0,"max":0.8}];
+const trackingKey='quartz-cavern.tracking.v1';
+let trackingOptions={...Object.fromEntries(trackingParams.map(p=>[p.key,p.value])),labels:true,dashed:true};
+let savedTracking=false,trackingOn=false,priorAuto=false,visibilityProbe=null,lastScene=null,lastProbeSize='';
+const tracker=window.CavernTracking?.create(el('tracking-layer'));
+try{const saved=JSON.parse(window.localStorage.getItem(trackingKey));if(saved&&saved.version===1){for(const p of trackingParams){const n=saved.options?.[p.key];if(typeof n==='number'&&Number.isFinite(n))trackingOptions[p.key]=clamp(n,p.min,p.max);}if(typeof saved.options?.labels==='boolean')trackingOptions.labels=saved.options.labels;if(typeof saved.options?.dashed==='boolean')trackingOptions.dashed=saved.options.dashed;savedTracking=saved.enabled===true;}}catch{}
+function persistTracking(){try{window.localStorage.setItem(trackingKey,JSON.stringify({version:1,enabled:play?.active?gamePriorTracking:trackingOn,options:trackingOptions}));}catch{}}
+function trackingPanel(open){el('tracking-panel').hidden=!open;el('tracking-settings').setAttribute('aria-expanded',open);if(open){el('tracking-close').focus();el('debug-panel').hidden=true;el('settings').setAttribute('aria-expanded',false);}}
+function displayTracking(){for(const p of trackingParams){const n=trackingOptions[p.key];el('track-'+p.key).value=String(n);el('track-'+p.key+'-value').textContent=p.key==='captureRate'?n.toFixed(1)+' Hz':p.key==='boxSize'?n.toFixed(0)+' px':p.key==='lineWidth'?(n*.6).toFixed(2)+' px':p.key==='orbitSpeed'?n.toFixed(1)+'×':p.key==='duty'?Math.round(n*100)+'%':p.key==='trail'?n.toFixed(2)+' s':Number.isInteger(n)?String(n):n.toFixed(2);}el('track-labels').checked=trackingOptions.labels;el('track-dashed').checked=trackingOptions.dashed;}
+for(const p of trackingParams)el('track-'+p.key).addEventListener('input',()=>{const n=Number(el('track-'+p.key).value);trackingOptions[p.key]=Number.isFinite(n)?clamp(n,p.min,p.max):p.value;displayTracking();persistTracking();dirty=true;});
+el('track-dashed').addEventListener('change',()=>{trackingOptions.dashed=el('track-dashed').checked;persistTracking();});
+el('track-labels').addEventListener('change',()=>{trackingOptions.labels=el('track-labels').checked;persistTracking();});
+el('tracking-reset').onclick=()=>{trackingOptions={...Object.fromEntries(trackingParams.map(p=>[p.key,p.value])),labels:true,dashed:true};displayTracking();persistTracking();dirty=true;};
+el('tracking-settings').onclick=()=>trackingPanel(el('tracking-panel').hidden);
+el('tracking-close').onclick=()=>{trackingPanel(false);el('tracking-settings').focus();};
+function setTracking(on){
+ if(on&&!trackingOn){priorAuto=auto;auto=!reduced;lastInput=performance.now()-5000;}
+ if(!on&&trackingOn)auto=priorAuto;
+ trackingOn=on;el('tracking').setAttribute('aria-pressed',on);el('orbit').setAttribute('aria-pressed',auto);
+ el('tracking-tools').hidden=!on;document.body.classList.toggle('tracking-on',on);
+ if(!on){visibilityProbe?.reset();tracker?.clear();trackingPanel(false);}
+ persistTracking();dirty=true;
+}
+el('tracking').onclick=()=>setTracking(!trackingOn);
+displayTracking();trackingPanel(false);
+
+const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+let auto=false,lastInput=performance.now()-1800;
+const origin={theta:.06,tilt:.115,r:8.35};let state={...origin},target={...origin};
+let audio=null,soundOn=false,soundPending=false;
+function soundState(){const audible=soundOn||play?.audible;el('sound').setAttribute('aria-pressed',!!audible);el('sound').setAttribute('aria-label',audible?'Turn sound off':'Turn sound on');}
+el('sound').onclick=async()=>{
+ if(soundPending)return;
+ el('audio-status').textContent='';
+ if(soundOn||play?.audible){audio?.stop();play?.setMuted(true);soundOn=false;soundState();return;}
+ play?.setMuted(false);if(play?.active)play.unlock();
+ soundPending=true;el('sound').disabled=true;el('sound').setAttribute('aria-busy',true);
+ try{if(!audio)audio=window.createCavernAudio();audio.setVolume(volume/100);const activeAudio=audio;await activeAudio.start();soundOn=audio===activeAudio&&activeAudio.enabled!==false;}
+ catch(err){soundOn=false;try{audio?.stop();}catch{}el('audio-status').textContent='Sound could not start. Try again.';console.warn(err);}
+ finally{soundPending=false;el('sound').disabled=false;el('sound').setAttribute('aria-busy',false);soundState();}
+};
+window.addEventListener('pagehide',event=>{play?.cancel();if(!event?.persisted){play?.dispose();gameRenderer?.dispose();}if(event?.persisted){visibilityProbe?.reset();tracker?.clear();}else{visibilityProbe?.dispose();tracker?.dispose();post?.dispose();}audio?.dispose();audio=null;soundOn=false;soundState();});
+function panel(open){el('debug-panel').hidden=!open;el('settings').setAttribute('aria-expanded',open);if(open){trackingPanel(false);el('settings-close').focus();}}
+el('settings').onclick=()=>panel(el('debug-panel').hidden);
+el('settings-close').onclick=()=>{panel(false);el('settings').focus();};
+document.addEventListener('keydown',e=>{if((e.key==='h'||e.key==='H'||e.key==='р'||e.key==='Р')&&!/^(INPUT|SELECT|TEXTAREA)$/.test(e.target?.tagName||'')){cleanFrame=!cleanFrame;document.body.classList.toggle('clean-frame',cleanFrame);tracker?.clear();dirty=true;return;}if(e.key==='Escape'&&!el('debug-panel').hidden){panel(false);el('settings').focus();}else if(e.key==='Escape'&&!el('tracking-panel').hidden){trackingPanel(false);el('tracking-settings').focus();}});
+function showValue(p){const n=values[p.uniform];el(p.id).value=String(n);el(p.id+'-value').textContent=n.toFixed(2);el(p.id).setAttribute('aria-valuetext',n.toFixed(2));}
+for(const p of params){showValue(p);el(p.id).addEventListener('input',()=>{const n=Number(el(p.id).value);values[p.uniform]=Number.isFinite(n)?clamp(n,p.min,p.max):p.value;showValue(p);persist();user();});}
+function showVolume(){el('volume').value=String(volume);el('volume-value').textContent=Math.round(volume)+'%';el('volume').setAttribute('aria-valuetext',Math.round(volume)+'%');}
+el('volume').addEventListener('input',()=>{const n=Number(el('volume').value);volume=Number.isFinite(n)?clamp(n,0,100):25;showVolume();audio?.setVolume(volume/100);play?.setVolume(volume/100);persist();});
+el('settings-reset').onclick=()=>{for(const p of params){values[p.uniform]=p.value;showValue(p);}volume=25;palette='warm';displayPalette();showVolume();audio?.setVolume(.25);play?.setVolume(.25);persist();user();};
+showVolume();soundState();panel(false);
+const fail=()=>{play?.dispose();gameRenderer?.dispose();el('game-tools').hidden=true;el('game-help').hidden=true;post?.dispose();post=null;visibilityProbe?.dispose();tracker?.clear();trackingOn=false;auto=false;el('tracking').setAttribute('aria-pressed',false);el('orbit').setAttribute('aria-pressed',false);document.body.classList.remove('tracking-on');el('tracking-tools').hidden=true;trackingPanel(false);live=false;state={...origin};if(raf)cancelAnimationFrame(raf);c.classList.remove('live');still.classList.remove('gone');controls.forEach(id=>el(id).disabled=true);help.textContent='WebGL is unavailable. Showing a still image.';};
+function shader(kind,source){const sh=gl.createShader(kind);gl.shaderSource(sh,source.trim());gl.compileShader(sh);if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(sh));return sh;}
+try{
+ gl=c.getContext('webgl2',{alpha:false,antialias:false,depth:false,preserveDrawingBuffer:true,powerPreference:'high-performance'});
+ if(!gl)throw Error('WebGL2 unavailable');
+ program=gl.createProgram();
+ gl.attachShader(program,shader(gl.VERTEX_SHADER,'#version 300 es\nvoid main(){gl_Position=vec4(vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2))*2.-1.,0.,1.);}'));
+ gl.attachShader(program,shader(gl.FRAGMENT_SHADER,el('fragment').textContent));
+ gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
+ gl.useProgram(program);vao=gl.createVertexArray();gl.bindVertexArray(vao);
+ un=Object.fromEntries(['uRes','uCam','uTime','uCaptureRate','uCaptureTime','uTier','uProbe','uPost','uMoon',...params.map(p=>p.uniform)].map(name=>[name,gl.getUniformLocation(program,name)]));
+}catch(err){console.warn(err);fail();return;}
+try{if(window.createCavernVisibility)visibilityProbe=window.createCavernVisibility(gl,un.uProbe,{count:window.CavernFireflyGame?64:12});}catch(err){console.warn('Tracking visibility unavailable:',err);el('tracking').disabled=true;}
+try{if(window.createCavernPost)post=window.createCavernPost(gl,el('post-fragment').textContent);}catch(err){console.warn('Light diffusion unavailable:',err);}
+try{if(window.createCavernPlay&&window.createCavernGameRenderer&&visibilityProbe){
+ gameRenderer=window.createCavernGameRenderer(gl,program,{probeLocation:un.uProbe});
+ play=window.createCavernPlay({seeds:JSON.parse(el('firefly-data').textContent),reduced,renderer:gameRenderer,volume:volume/100,
+  input:user,drag:turn,pinch:d=>zoom(d*.014),soundChanged:soundState,status:text=>{el('game-help').textContent=text;},
+  toggle:on=>{
+   if(on){gamePriorTracking=trackingOn;const wasAuto=auto;setTracking(true);auto=wasAuto;}
+   else if(!gamePriorTracking)setTracking(false);
+   el('game').setAttribute('aria-pressed',on);el('game-tools').hidden=!on;el('game-help').hidden=!on;
+   el('palette').disabled=on;el('tracking').disabled=on;displayPalette();el('orbit').setAttribute('aria-pressed',auto);visibilityProbe?.reset();tracker?.clear();lastScene=null;
+  }
+ });
+ el('game').onclick=()=>play.setEnabled(!play.active);
+ el('game-reset').onclick=()=>{play.reset();visibilityProbe?.reset();tracker?.clear();};
+}}catch(err){console.warn('Firefly play unavailable:',err);gameRenderer?.dispose();gameRenderer=null;play=null;}
+function remapVisibility(sample,particles){
+ if(!sample?.ids||!particles)return null;
+ const lookup=new Map(sample.ids.map((id,i)=>[id,i])),pixels=new Uint8Array(particles.length*4);
+ particles.forEach((p,i)=>{const slot=lookup.get(p.id);if(slot===undefined)return;
+  const prior=sample.positions?.[slot];if(prior&&Math.hypot(...prior.map((v,k)=>v-p.position[k]))>.24)return;
+  pixels.set(sample.pixels.subarray(slot*4,slot*4+4),i*4);
+ });return pixels;
+}
+const mobile=matchMedia('(pointer:coarse)').matches;
+const hint=mobile?'Drag to orbit. Pinch to zoom.':'Drag to orbit. Scroll to zoom.';
+function resize(){dirty=true;visibilityProbe?.reset();tracker?.clear();lastProbeSize='';}
+function draw(t){
+ if(!live)return;
+ const gameDt=Math.min(1000,Math.max(0,t-last)),wallDt=Math.min(250,gameDt),dt=Math.min(42,wallDt);last=t;
+ if(document.hidden){tracker?.clear();raf=requestAnimationFrame(draw);return;}
+ if(!reduced)clock+=dt*.001;
+ const gameFrame=play?.advance(gameDt*.001,clock,t);
+ const moonTarget=play?.active?1-gameFrame.warmth:palette==='moon'?1:0;if(Math.abs(moonMix-moonTarget)>.001){moonMix=reduced?moonTarget:moonMix+(moonTarget-moonMix)*(1.-Math.exp(-wallDt*.006));if(Math.abs(moonMix-moonTarget)<.001)moonMix=moonTarget;dirty=true;}
+ if(auto&&!reduced&&!play?.busy&&t-lastInput>4500)target.theta+=(trackingOn?wallDt*.000035*trackingOptions.orbitSpeed:dt*.000077);
+ const moving=Math.abs(target.theta-state.theta)+Math.abs(target.tilt-state.tilt)+Math.abs(target.r-state.r)>.0004;
+ if(moving||dirty||((!reduced||play?.active)&&t-lastDraw>34)){
+  lastDraw=t;
+  const W=Math.max(1,c.clientWidth),H=Math.max(1,c.clientHeight);
+  let cap=mobile?(high?680:520):(high?1220:840);
+  if(!reduced&&(moving||t-lastInput<240))cap=Math.min(cap,mobile?420:600);
+  const scale=Math.min(1.35,cap/Math.max(W,H),window.devicePixelRatio||1),x=Math.round(W*scale),y=Math.round(H*scale);
+  if(c.width!==x||c.height!==y){c.width=x;c.height=y;}
+  const factor=reduced?1:.23;for(const k of ['theta','tilt','r'])state[k]+=(target[k]-state[k])*factor;
+  const th=state.theta,ph=state.tilt,ra=state.r;
+  let postActive=false;try{postActive=post?.begin(x,y)===true;}catch(err){console.warn('Light diffusion stopped:',err);post?.dispose();post=null;}
+  gl.useProgram(program);gl.bindVertexArray(vao);gl.viewport(0,0,x,y);gl.uniform1i(un.uPost,postActive?1:0);gl.uniform1f(un.uMoon,moonMix);gl.uniform2f(un.uRes,x,y);gl.uniform3f(un.uCam,Math.sin(th)*Math.cos(ph)*ra,.79+Math.sin(ph)*ra,Math.cos(th)*Math.cos(ph)*ra);
+  gl.uniform1f(un.uTime,clock);gl.uniform1f(un.uCaptureRate,trackingOn&&!reduced?trackingOptions.captureRate:0);gl.uniform1f(un.uCaptureTime,t*.001);gl.uniform1i(un.uTier,high?1:0);for(const p of params)gl.uniform1f(un[p.uniform],values[p.uniform]);
+  gameRenderer?.upload(gameFrame,!!play?.active);gl.uniform1i(un.uProbe,0);gl.drawArrays(gl.TRIANGLES,0,3);
+  if(postActive){try{post.present({width:x,height:y,time:clock,moon:moonMix,diffusion:values.uDiffusion,dispersion:values.uDispersion,dust:values.uDust,reduced});}catch(err){console.warn('Light diffusion stopped:',err);post.dispose();post=null;gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.useProgram(program);gl.bindVertexArray(vao);gl.uniform1i(un.uPost,0);gl.viewport(0,0,x,y);gl.drawArrays(gl.TRIANGLES,0,3);}}
+  dirty=false;
+  lastScene={camera:[Math.sin(th)*Math.cos(ph)*ra,.79+Math.sin(ph)*ra,Math.cos(th)*Math.cos(ph)*ra],sceneTime:clock,width:W,height:H,...(play?.active?{particles:gameFrame.particles,revision:gameFrame.revision,lineBoost:gameFrame.lineBoost}:{})};
+  const probeSize=W+'x'+H;if(probeSize!==lastProbeSize){visibilityProbe?.reset();lastProbeSize=probeSize;}
+  if(!c.classList.contains('live')){c.classList.add('live');still.classList.add('gone');help.textContent=hint;}
+ }
+ if((trackingOn||play?.active)&&lastScene){
+  const sample=visibilityProbe?.poll(t*.001);
+  if(values.uFireflies>.001)visibilityProbe?.submit({now:t*.001,camera:lastScene.camera,sceneTime:lastScene.sceneTime,width:c.width,height:c.height,ids:lastScene.particles?.map(p=>p.id),positions:lastScene.particles?.map(p=>p.position),revision:lastScene.revision});
+  const closeEnough=sample&&Math.hypot(...sample.camera.map((v,i)=>v-lastScene.camera[i]))<.65&&Math.abs(sample.sceneTime-lastScene.sceneTime)<.8;
+  const visiblePixels=closeEnough?(play?.active?remapVisibility(sample,lastScene.particles):sample.pixels):null;
+  if(play?.active){play.useFrame(lastScene,values.uFireflies>.001?visiblePixels:null);el('game-help').setAttribute('data-particles',lastScene.particles.length);el('game-help').setAttribute('data-phase',gameFrame.phase||'idle');el('game-help').setAttribute('data-held',gameFrame.holdingId??'');el('game-help').setAttribute('data-tension',gameFrame.tension.toFixed(3));el('game-help').setAttribute('data-warmth',gameFrame.warmth.toFixed(3));}
+  tracker?.render({...lastScene,dpr:window.devicePixelRatio||1,time:t*.001,visibility:visiblePixels,enabled:trackingOn||play?.active,reduced,intensity:values.uFireflies,settings:trackingOptions,topInset:cleanFrame?0:lastScene.width<=700?100:68});
+ }else tracker?.clear();
+ raf=requestAnimationFrame(draw);
+}
+function user(){lastInput=performance.now();dirty=true;}
+function zoom(d){target.r=clamp(target.r+d,4.75,8.75);user();}
+function turn(dx,dy){target.theta-=dx*.006;target.tilt=clamp(target.tilt+dy*.005,-.095,.42);user();}
+const pointers=new Map();
+let pinch=0;
+function dist(){const [a,b]=pointers.values();return Math.hypot(a.x-b.x,a.y-b.y);}
+c.addEventListener('pointerdown',e=>{if(e.button>0)return;c.setPointerCapture(e.pointerId);if(play?.pointer('down',e,performance.now()))return;pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});if(pointers.size===2)pinch=dist();user();});
+c.addEventListener('pointermove',e=>{if(play?.pointer('move',e,performance.now()))return;const old=pointers.get(e.pointerId);if(!old)return;pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});if(pointers.size===1)turn(e.clientX-old.x,e.clientY-old.y);else if(pointers.size===2){const d=dist();if(pinch>0)zoom((pinch-d)*.014);pinch=d;}});
+for(const event of ['pointerup','pointercancel','lostpointercapture'])c.addEventListener(event,e=>{if(play?.active){play.pointer(event==='pointerup'?'up':'cancel',e,performance.now());return;}pointers.delete(e.pointerId);pinch=0;});
+c.addEventListener('contextmenu',e=>{if(play?.active)e.preventDefault();});
+c.addEventListener('keyup',e=>play?.key(e,true));
+c.addEventListener('wheel',e=>{e.preventDefault();zoom(Math.sign(e.deltaY)*Math.min(1,Math.abs(e.deltaY)*.003));},{passive:false});
+function reset(){const th=target.theta;target={...origin,theta:origin.theta+Math.round((th-origin.theta)/(2*Math.PI))*2*Math.PI};user();}
+el('orbit').setAttribute('aria-pressed',auto);el('orbit').onclick=()=>{auto=!auto;if(trackingOn)priorAuto=auto;el('orbit').setAttribute('aria-pressed',auto);user();};
+el('near').onclick=()=>zoom(-.68);el('far').onclick=()=>zoom(.68);el('reset').onclick=reset;
+el('detail').onclick=()=>{high=!high;el('detail').setAttribute('aria-pressed',high);user();};
+c.addEventListener('keydown',e=>{if(play?.key(e))return;const f={ArrowLeft:()=>turn(28,0),ArrowRight:()=>turn(-28,0),ArrowUp:()=>turn(0,23),ArrowDown:()=>turn(0,-23),'+':()=>zoom(-.65),'-':()=>zoom(.65),'0':reset}[e.key];if(f){e.preventDefault();f();}});
+
+window.addEventListener('resize',resize);c.addEventListener('webglcontextlost',e=>{e.preventDefault();fail();});
+c.addEventListener('blur',()=>play?.cancel());
+window.addEventListener('blur',()=>play?.cancel());
+document.addEventListener('visibilitychange',()=>{if(document.hidden)play?.cancel();last=performance.now();dirty=true;visibilityProbe?.reset();if(document.hidden)tracker?.clear();});
+controls.forEach(id=>el(id).disabled=false);if(!visibilityProbe||!tracker)el('tracking').disabled=true;if(!play)el('game').disabled=true;live=true;if(savedTracking&&visibilityProbe&&tracker)setTracking(true);if(document.body.dataset?.play==='true')play?.setEnabled(true);raf=requestAnimationFrame(draw);
+})();
+</script></body></html>
